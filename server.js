@@ -28,6 +28,7 @@ const userSchema = new mongoose.Schema({
     username: { type: String, required: true, unique: true, trim: true, lowercase: true },
     email: { type: String, required: true, unique: true, trim: true, lowercase: true },
     passwordHash: { type: String, required: true },
+    tokenVersion: { type: Number, default: 0 }, // raised to end every existing login of this user
 });
 
 const User = mongoose.model('User', userSchema);
@@ -97,7 +98,7 @@ app.post('/signup', async (req, res) => {
 
 // POST /login - Authenticate a user and return a JWT
 app.post('/login', async (req, res) => {
-    let { identifier, password } = req.body; // 'identifier' can be username or email
+    let { identifier, password, rememberMe } = req.body; // 'identifier' can be username or email
 
     if (!identifier || !password) {
         return res.status(400).json({ message: 'Username/Email and password are required.' });
@@ -127,14 +128,15 @@ app.post('/login', async (req, res) => {
         const payload = {
             user: {
                 id: user.id,
-                username: user.username
+                username: user.username,
+                tokenVersion: user.tokenVersion
             }
         };
 
         jwt.sign(
             payload,
             process.env.JWT_SECRET,
-            { expiresIn: '1h' }, // Token expires in 1 hour
+            { expiresIn: rememberMe === true ? '30d' : '1h' },
             (err, token) => {
                 if (err) throw err;
                 res.status(200).json({ token, user: { username: user.username } });
@@ -267,7 +269,8 @@ app.post('/api/reset-password', async (req, res) => {
         );
         if (!claimed) return rejectCode();
 
-        await User.updateOne({ _id: user._id }, { passwordHash });
+        // Raising tokenVersion logs out every device, including anyone who got into the account
+        await User.updateOne({ _id: user._id }, { $set: { passwordHash }, $inc: { tokenVersion: 1 } });
         res.status(200).json({ message: 'Password reset successfully.' });
     } catch (error) {
         console.error('Error during password reset:', error);

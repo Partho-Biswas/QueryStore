@@ -1,6 +1,7 @@
 const { clearDatabase } = require('../test-support/memory-database'); // must come before ../server
 const fs = require('fs');
 const path = require('path');
+const jwt = require('jsonwebtoken');
 const request = require('supertest');
 
 jest.spyOn(console, 'log').mockImplementation(() => {}); // hide the server's startup messages
@@ -101,6 +102,44 @@ describe('POST /login', () => {
     });
 });
 
+describe('Staying logged in', () => {
+    const HOUR = 60 * 60;
+    const getQueries = (token) => request(app).get('/api/queries').set('Authorization', `Bearer ${token}`);
+
+    beforeEach(() => signup());
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each([
+        ['30 days with "Remember me"', true, 30 * 24 * HOUR],
+        ['1 hour without it', false, HOUR],
+        ['1 hour when the choice is missing', undefined, HOUR],
+        ['1 hour when the choice is not true or false', 'yes', HOUR],
+    ])('lasts %s', async (_, rememberMe, seconds) => {
+        const res = await request(app).post('/login').send({ identifier: 'ann', password: ann.password, rememberMe });
+        const { iat, exp } = jwt.decode(res.body.token);
+        expect(exp - iat).toBe(seconds);
+    });
+
+    it('keeps logins made before tokens had a version', async () => {
+        const user = await User.findOne({ username: 'ann' });
+        const oldToken = jwt.sign({ user: { id: user.id, username: 'ann' } }, process.env.JWT_SECRET);
+        expect((await getQueries(oldToken)).statusCode).toBe(200);
+    });
+
+    it('ends when the account is deleted', async () => {
+        const { token } = (await login('ann', ann.password)).body;
+        await User.deleteOne({ username: 'ann' });
+        expect((await getQueries(token)).statusCode).toBe(401);
+    });
+
+    it('is not ended by a database problem', async () => {
+        const { token } = (await login('ann', ann.password)).body;
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        jest.spyOn(User, 'findById').mockImplementation(() => { throw new Error('database is down'); });
+        expect((await getQueries(token)).statusCode).toBe(500);
+    });
+});
+
 describe('Password reset', () => {
     let sentMail;
 
@@ -136,6 +175,19 @@ describe('Password reset', () => {
         expect((await login('ann', 'second-password')).statusCode).toBe(200);
         expect((await login('ann', ann.password)).statusCode).toBe(401);
         expect((await reset(code, 'third-password')).statusCode).toBe(400);
+    });
+
+    it('logs out every device', async () => {
+        const getQueries = (token) => request(app).get('/api/queries').set('Authorization', `Bearer ${token}`);
+        const before = (await login('ann', ann.password)).body.token;
+        expect((await getQueries(before)).statusCode).toBe(200);
+
+        await requestCode();
+        await reset(await waitForMail());
+
+        expect((await getQueries(before)).statusCode).toBe(401);
+        const after = (await login('ann', 'second-password')).body.token;
+        expect((await getQueries(after)).statusCode).toBe(200);
     });
 
     it('refuses to change the password without a code', async () => {

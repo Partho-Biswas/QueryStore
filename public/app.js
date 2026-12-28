@@ -24,6 +24,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     const copyShareLinkButton = document.getElementById('copy-share-link-button');
 
     // --- Auth & Globals ---
+
+    // Older versions saved the password here in plain text; delete any that is left
+    localStorage.removeItem('loginPassword');
+
     const token = localStorage.getItem('token');
     if (!token) {
         window.location.href = 'auth.html';
@@ -102,8 +106,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             const response = await fetch(`${API_URL}/queries`, { headers: authHeaders });
             if (response.status === 401) {
-                localStorage.clear();
-                window.location.href = 'auth.html';
+                handleLogout(); // the login expired; keeps the theme and remembered username
+                return;
             }
             if (!response.ok) throw new Error('Failed to fetch queries.');
             allQueries = await response.json();

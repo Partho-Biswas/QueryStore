@@ -45,7 +45,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const prefillRememberedUser = () => {
         if (localStorage.getItem('rememberMe') === 'true') {
             loginIdentifierInput.value = localStorage.getItem('loginIdentifier') || '';
-            loginPasswordInput.value = localStorage.getItem('loginPassword') || '';
             rememberMe.checked = true;
         }
     };
@@ -94,6 +93,9 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     // --- Page Initialization ---
+
+    // Older versions saved the password here in plain text; delete any that is left
+    localStorage.removeItem('loginPassword');
 
     // Redirect if already logged in
     if (localStorage.getItem('token')) {
@@ -200,7 +202,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 const data = await response.json();
 
                 if (response.ok) {
-                    localStorage.removeItem('loginPassword'); // the remembered password is now out of date
                     resetSuccessDiv.textContent = data.message;
                     setTimeout(() => new bootstrap.Tab(loginTabButton).show(), 2000);
                 } else {
@@ -288,7 +289,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const response = await fetch('/login', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ identifier, password }),
+                    body: JSON.stringify({ identifier, password, rememberMe: rememberMe.checked }),
                 });
 
                 if (response.ok) {
@@ -297,11 +298,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (rememberMe.checked) {
                         localStorage.setItem('rememberMe', 'true');
                         localStorage.setItem('loginIdentifier', identifier);
-                        localStorage.setItem('loginPassword', password);
                     } else {
                         localStorage.removeItem('rememberMe');
                         localStorage.removeItem('loginIdentifier');
-                        localStorage.removeItem('loginPassword');
                     }
 
                     handleLoginSuccess(data);

@@ -95,6 +95,12 @@ Object.assign(mongoose.Collection.prototype, {
         applyUpdate(doc, update);
         return options.returnDocument === 'after' ? { ...doc } : before;
     },
+    async deleteOne(filter) {
+        const docs = docsIn(this);
+        const index = docs.findIndex((item) => matches(item, filter));
+        if (index !== -1) docs.splice(index, 1);
+        return { acknowledged: true, deletedCount: index === -1 ? 0 : 1 };
+    },
     async findOneAndDelete(filter) {
         const docs = docsIn(this);
         const index = docs.findIndex((item) => matches(item, filter));
