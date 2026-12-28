@@ -6,6 +6,7 @@ const request = require('supertest');
 
 jest.spyOn(console, 'log').mockImplementation(() => {}); // hide the server's startup messages
 const { app, mongoose, server } = require('../server');
+const { clearRateLimits } = require('../rateLimits');
 
 const User = mongoose.model('User');
 const PasswordReset = mongoose.model('PasswordReset');
@@ -14,7 +15,10 @@ const ann = { username: 'ann', email: 'ann@example.com', password: 'first-passwo
 const signup = (body = ann) => request(app).post('/signup').send(body);
 const login = (identifier, password) => request(app).post('/login').send({ identifier, password });
 
-beforeEach(() => clearDatabase());
+beforeEach(() => {
+    clearDatabase();
+    clearRateLimits();
+});
 
 afterAll(() => new Promise((resolve) => server.close(resolve)));
 
@@ -154,6 +158,84 @@ describe('Staying logged in', () => {
     });
 });
 
+describe('Limits on repeated attempts', () => {
+    // Sends requests one by one and returns the status codes
+    const repeat = async (times, send) => {
+        const codes = [];
+        for (let i = 0; i < times; i++) codes.push((await send(i)).statusCode);
+        return codes;
+    };
+    const times = (count, code) => Array(count).fill(code);
+    const loginFrom = (ip, identifier, password) =>
+        request(app).post('/login').set('CF-Connecting-IP', ip).send({ identifier, password });
+
+    afterEach(() => { delete process.env.RENDER; });
+
+    it('blocks one account after 10 wrong passwords, even for the right password', async () => {
+        await signup();
+        expect(await repeat(10, () => login('ann', 'wrong'))).toEqual(times(10, 401));
+
+        const blocked = await login(' ANN ', ann.password);
+        expect(blocked.statusCode).toBe(429);
+        expect(blocked.body.message).toMatch(/^Too many failed logins\. Try again in 15 minutes/);
+        expect(blocked.body.token).toBeUndefined();
+    });
+
+    it('cannot be passed by sending many guesses at once', async () => {
+        await signup();
+        const codes = (await Promise.all(times(25, () => login('ann', 'wrong')).map((send) => send()))).map((r) => r.statusCode);
+        expect(codes.filter((code) => code === 401).length).toBeLessThanOrEqual(10);
+    });
+
+    it('does not count successful logins', async () => {
+        await signup();
+        expect(await repeat(12, () => login('ann', ann.password))).toEqual(times(12, 200));
+    });
+
+    it('leaves other accounts alone until one visitor has failed 30 times', async () => {
+        await signup();
+        await repeat(10, () => login('ann', 'wrong'));
+        expect((await login('someone-else', 'wrong')).statusCode).toBe(401);
+
+        await repeat(19, (i) => login(`user${i}`, 'wrong'));
+        expect((await login('yet-another', 'wrong')).statusCode).toBe(429);
+    });
+
+    it('counts visitors on Render separately', async () => {
+        process.env.RENDER = 'true';
+        await signup();
+        await repeat(10, () => loginFrom('203.0.113.1', 'ann', 'wrong'));
+        expect((await loginFrom('203.0.113.1', 'ann', ann.password)).statusCode).toBe(429);
+        expect((await loginFrom('203.0.113.2', 'ann', ann.password)).statusCode).toBe(200);
+    });
+
+    // Uses an account that does not exist, because checking 100 real passwords is slow
+    it('stops many visitors guessing one account after 100 wrong passwords', async () => {
+        process.env.RENDER = 'true';
+        const codes = await repeat(100, (i) => loginFrom(`198.51.100.${i}`, 'ghost', 'wrong'));
+        expect(codes).toEqual(times(100, 401));
+        expect((await loginFrom('203.0.113.3', 'ghost', 'wrong')).statusCode).toBe(429);
+        expect((await loginFrom('203.0.113.3', 'someone-else', 'wrong')).statusCode).toBe(401);
+    });
+
+    it('ignores visitor addresses that anyone could fake', async () => {
+        await signup();
+        await repeat(10, (i) => loginFrom(`203.0.113.${i}`, 'ann', 'wrong').set('X-Forwarded-For', `203.0.113.${i}`));
+        expect((await loginFrom('203.0.113.99', 'ann', ann.password)).statusCode).toBe(429);
+    });
+
+    it.each([
+        ['signup', 20, 400, () => request(app).post('/signup').send({})],
+        ['reset codes', 10, 200, () => request(app).post('/api/forgot-password').send({ email: 'nobody@example.com' })],
+        ['resetting a password', 20, 400, () => request(app).post('/api/reset-password').send({})],
+    ])('limits %s to %i requests', async (_, limit, normal, send) => {
+        expect(await repeat(limit, send)).toEqual(times(limit, normal));
+        const blocked = await send();
+        expect(blocked.statusCode).toBe(429);
+        expect(blocked.body.message).toMatch(/^Too many attempts\. Try again in \d+ minutes\.$/);
+    });
+});
+
 describe('Password reset', () => {
     let sentMail;
 
@@ -202,6 +284,15 @@ describe('Password reset', () => {
         expect((await getQueries(before)).statusCode).toBe(401);
         const after = (await login('ann', 'second-password')).body.token;
         expect((await getQueries(after)).statusCode).toBe(200);
+    });
+
+    it('lets someone in straight after a reset, even if they were blocked for wrong passwords', async () => {
+        for (let i = 0; i < 10; i++) await login('ann', 'wrong');
+        expect((await login('ann', ann.password)).statusCode).toBe(429);
+
+        await requestCode();
+        await reset(await waitForMail());
+        expect((await login('ann', 'second-password')).statusCode).toBe(200);
     });
 
     it('refuses to change the password without a code', async () => {

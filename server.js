@@ -6,6 +6,7 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const path = require('path');
+const { loginLimits, signupLimit, forgotPasswordLimit, resetPasswordLimit, forgetFailedLogins } = require('./rateLimits');
 
 const app = express();
 const PORT = process.env.PORT || 3000; // Use port from environment or default to 3000
@@ -65,7 +66,7 @@ const PasswordReset = mongoose.model('PasswordReset', passwordResetSchema);
 // --- API Endpoints ---
 
 // POST /signup - Create a new user
-app.post('/signup', async (req, res) => {
+app.post('/signup', signupLimit, async (req, res) => {
     let { username, email, password } = req.body;
 
     if (!username || !email || !password) {
@@ -97,7 +98,7 @@ app.post('/signup', async (req, res) => {
 });
 
 // POST /login - Authenticate a user and return a JWT
-app.post('/login', async (req, res) => {
+app.post('/login', loginLimits, async (req, res) => {
     let { identifier, password, rememberMe } = req.body; // 'identifier' can be username or email
 
     if (!identifier || !password) {
@@ -215,7 +216,7 @@ const issueResetCode = async (email) => {
 };
 
 // POST /api/forgot-password - Email a one-time reset code
-app.post('/api/forgot-password', (req, res) => {
+app.post('/api/forgot-password', forgotPasswordLimit, (req, res) => {
     const { email } = req.body || {};
 
     if (typeof email !== 'string' || !email.trim()) {
@@ -235,7 +236,7 @@ app.post('/api/forgot-password', (req, res) => {
 });
 
 // POST /api/reset-password - Set a new password using the emailed code
-app.post('/api/reset-password', async (req, res) => {
+app.post('/api/reset-password', resetPasswordLimit, async (req, res) => {
     const { email, code, newPassword } = req.body || {};
 
     if (![email, code, newPassword].every(value => typeof value === 'string' && value.trim())) {
@@ -271,6 +272,7 @@ app.post('/api/reset-password', async (req, res) => {
 
         // Raising tokenVersion logs out every device, including anyone who got into the account
         await User.updateOne({ _id: user._id }, { $set: { passwordHash }, $inc: { tokenVersion: 1 } });
+        forgetFailedLogins(req, user);
         res.status(200).json({ message: 'Password reset successfully.' });
     } catch (error) {
         console.error('Error during password reset:', error);

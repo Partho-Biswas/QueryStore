@@ -171,6 +171,8 @@ The tests keep their data in memory and never connect to MongoDB, so they are sa
 
 This is a full-stack application and requires a hosting environment that supports Node.js. An example deployment can be found on Render: [https://querystore.onrender.com](https://querystore.onrender.com). It cannot be deployed on static-only hosts like GitHub Pages. When deploying, ensure your `MONGO_URI`, `JWT_SECRET`, `MAIL_SCRIPT_URL`, and `MAIL_SCRIPT_SECRET` environment variables are securely configured in your hosting service's dashboard.
 
+Login, signup, and password reset limit repeated attempts per visitor (see `rateLimits.js`). Visitor addresses are read correctly on Render. On another host behind a proxy, set Express's `trust proxy` to match it, or all visitors will share one limit.
+
 ---
 
 ## 📄 License
