@@ -14,6 +14,10 @@ const PORT = process.env.PORT || 3000; // Use port from environment or default t
 // Middleware
 app.use(cors());
 app.use(express.json());
+app.use((req, res, next) => {
+    req.body ??= {}; // missing when a request has no JSON, and the routes below read from it
+    next();
+});
 app.use(express.static(path.join(__dirname, 'public'))); // Only the website files; never the project root
 
 // --- MongoDB Connection ---
@@ -27,10 +31,14 @@ mongoose.connect(process.env.MONGO_URI).then(() => {
 // --- Mongoose Schema & Model ---
 const userSchema = new mongoose.Schema({
     username: { type: String, required: true, unique: true, trim: true, lowercase: true },
-    email: { type: String, required: true, unique: true, trim: true, lowercase: true },
+    email: { type: String, required: true, trim: true, lowercase: true },
     passwordHash: { type: String, required: true },
     tokenVersion: { type: Number, default: 0 }, // raised to end every existing login of this user
 });
+
+// Skips accounts without an email. Two old accounts have none, and a plain unique index would treat
+// them as duplicates and never be created.
+userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { email: { $type: 'string' } } });
 
 const User = mongoose.model('User', userSchema);
 
@@ -62,6 +70,40 @@ const passwordResetSchema = new mongoose.Schema({
 
 const PasswordReset = mongoose.model('PasswordReset', passwordResetSchema);
 
+// Without this, a unique index that MongoDB refuses to create goes unnoticed
+for (const model of [User, Query, PasswordReset]) {
+    model.on('index', (error) => {
+        if (error) console.error(`Could not create the indexes for ${model.modelName}:`, error.message);
+    });
+}
+
+// --- Checking input ---
+// JSON can hold numbers, lists, and objects where text is expected
+const isText = (value) => typeof value === 'string' && value.trim() !== '';
+const isPassword = (value) => typeof value === 'string' && value !== '';
+
+// Used after auth on routes with a query :id
+const checkQueryId = (req, res, next) => {
+    if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+        return res.status(404).json({ message: 'Query not found or user not authorized.' });
+    }
+    next();
+};
+
+// Used after auth on routes that save a query
+const checkQueryInput = (req, res, next) => {
+    const { title, text, tags } = req.body;
+    if (!isText(title) || !isText(text)) {
+        return res.status(400).json({ message: 'Title and text are required.' });
+    }
+    if (tags != null && !(Array.isArray(tags) && tags.every(tag => typeof tag === 'string'))) {
+        return res.status(400).json({ message: 'Tags must be a list of words.' });
+    }
+    next();
+};
+
+const cleanTags = (tags) => (tags || []).map(tag => tag.trim().toLowerCase()).filter(tag => tag);
+
 
 // --- API Endpoints ---
 
@@ -69,7 +111,7 @@ const PasswordReset = mongoose.model('PasswordReset', passwordResetSchema);
 app.post('/signup', signupLimit, async (req, res) => {
     let { username, email, password } = req.body;
 
-    if (!username || !email || !password) {
+    if (!isText(username) || !isText(email) || !isPassword(password)) {
         return res.status(400).json({ message: 'Username, email, and password are required.' });
     }
 
@@ -92,6 +134,11 @@ app.post('/signup', signupLimit, async (req, res) => {
         await newUser.save();
         res.status(201).json({ message: 'User created successfully.', user: { username: newUser.username } });
     } catch (error) {
+        // Two signups at the same moment can both pass the check above; the database lets only one in
+        if (error.code === 11000) {
+            const field = error.keyPattern?.email ? 'Email' : 'Username';
+            return res.status(409).json({ message: `${field} already exists.` });
+        }
         console.error('Error during signup:', error);
         res.status(500).json({ message: 'An error occurred during signup.' });
     }
@@ -101,7 +148,7 @@ app.post('/signup', signupLimit, async (req, res) => {
 app.post('/login', loginLimits, async (req, res) => {
     let { identifier, password, rememberMe } = req.body; // 'identifier' can be username or email
 
-    if (!identifier || !password) {
+    if (!isText(identifier) || !isPassword(password)) {
         return res.status(400).json({ message: 'Username/Email and password are required.' });
     }
 
@@ -318,7 +365,7 @@ app.get('/api/queries', auth, async (req, res) => {
 });
 
 // PATCH /api/queries/:id/pin - Toggle pin status
-app.patch('/api/queries/:id/pin', auth, async (req, res) => {
+app.patch('/api/queries/:id/pin', auth, checkQueryId, async (req, res) => {
     try {
         const query = await Query.findOne({ _id: req.params.id, user: req.user.id });
         if (!query) {
@@ -351,19 +398,14 @@ app.get('/api/tags', auth, async (req, res) => {
 });
 
 // POST /api/queries - Create a new query for the logged-in user
-app.post('/api/queries', auth, async (req, res) => {
+app.post('/api/queries', auth, checkQueryInput, async (req, res) => {
     const { title, text, tags } = req.body;
 
-    if (!title || !text) {
-        return res.status(400).json({ message: 'Title and text are required.' });
-    }
-
     try {
-        const processedTags = tags ? tags.map(tag => tag.trim().toLowerCase()).filter(tag => tag) : [];
         const newQuery = new Query({
             title,
             text,
-            tags: processedTags,
+            tags: cleanTags(tags),
             user: req.user.id
         });
         await newQuery.save();
@@ -375,7 +417,7 @@ app.post('/api/queries', auth, async (req, res) => {
 });
 
 // DELETE /api/queries/:id - Delete a query
-app.delete('/api/queries/:id', auth, async (req, res) => {
+app.delete('/api/queries/:id', auth, checkQueryId, async (req, res) => {
     try {
         const query = await Query.findOneAndDelete({ _id: req.params.id, user: req.user.id });
         if (!query) {
@@ -389,18 +431,13 @@ app.delete('/api/queries/:id', auth, async (req, res) => {
 });
 
 // PUT /api/queries/:id - Update a query
-app.put('/api/queries/:id', auth, async (req, res) => {
+app.put('/api/queries/:id', auth, checkQueryId, checkQueryInput, async (req, res) => {
     const { title, text, tags } = req.body;
 
-    if (!title || !text) {
-        return res.status(400).json({ message: 'Title and text are required.' });
-    }
-
     try {
-        const processedTags = tags ? tags.map(tag => tag.trim().toLowerCase()).filter(tag => tag) : [];
         const updatedQuery = await Query.findOneAndUpdate(
             { _id: req.params.id, user: req.user.id },
-            { title, text, tags: processedTags },
+            { title, text, tags: cleanTags(tags) },
             { returnDocument: 'after', runValidators: true }
         );
 
@@ -416,7 +453,7 @@ app.put('/api/queries/:id', auth, async (req, res) => {
 });
 
 // POST /api/queries/:id/share - Generate a shareable link for a query
-app.post('/api/queries/:id/share', auth, async (req, res) => {
+app.post('/api/queries/:id/share', auth, checkQueryId, async (req, res) => {
     try {
         const query = await Query.findOne({ _id: req.params.id, user: req.user.id });
 
@@ -440,6 +477,17 @@ app.post('/api/queries/:id/share', auth, async (req, res) => {
         console.error('Error sharing query:', error);
         res.status(500).json({ message: 'Error sharing query.' });
     }
+});
+
+// --- Error Handler ---
+// Catches what the routes do not, such as broken JSON, and answers in the JSON format the pages expect
+app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = error.status || error.statusCode;
+    if (status === 413) return res.status(413).json({ message: 'That is too large to save.' });
+    if (status >= 400 && status < 500) return res.status(status).json({ message: 'The request was not understood.' });
+    console.error('Unexpected error:', error);
+    res.status(500).json({ message: 'Something went wrong. Please try again.' });
 });
 
 // --- Start the Server ---

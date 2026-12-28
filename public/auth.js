@@ -253,7 +253,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const loginResponse = await fetch('/login', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username, password }),
+                    body: JSON.stringify({ identifier: username, password }),
                 });
 
                 if (!loginResponse.ok) {

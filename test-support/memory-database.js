@@ -4,8 +4,8 @@
 //   - nothing from the real .env file is used (dotenv never replaces variables that already exist)
 //
 // Mongoose itself is real, so schemas, validation, and type casting work as usual. Only the
-// MongoDB operations this app uses are imitated, and anything else throws. Unique indexes
-// other than _id are not enforced.
+// MongoDB operations this app uses are imitated, and anything else throws. Unique indexes are
+// taken from the schemas and enforced.
 const mongoose = require('mongoose');
 
 Object.assign(process.env, {
@@ -38,6 +38,7 @@ const matchesValue = (actual, expected) => {
     return Object.entries(expected).every(([operator, value]) => {
         if (operator === '$gt') return actual > value;
         if (operator === '$lt') return actual < value;
+        if (operator === '$type' && value === 'string') return typeof actual === 'string';
         return unsupported(operator);
     });
 };
@@ -59,41 +60,74 @@ const applyUpdate = (doc, update) => {
     }
 };
 
+// Throws like MongoDB does when doc would break a unique index. Pass ignore to skip the version being replaced.
+const checkUnique = (collection, doc, ignore) => {
+    const model = Object.values(mongoose.models).find((item) => item.collection.name === collection.name);
+    const unique = model.schema.indexes().filter(([, options]) => options.unique);
+    for (const [keyPattern, options] of [[{ _id: 1 }, {}], ...unique]) {
+        const keys = Object.keys(keyPattern);
+        const covered = (item) => matches(item, options.partialFilterExpression)
+            && !(options.sparse && keys.every((key) => item[key] === undefined));
+        const same = (item) => keys.every((key) => comparable(item[key]) === comparable(doc[key]));
+        if (covered(doc) && docsIn(collection).some((item) => item !== ignore && covered(item) && same(item))) {
+            throw Object.assign(new Error(`E11000 duplicate key error: ${keys}`), { code: 11000, keyPattern });
+        }
+    }
+};
+
+const changeDoc = (collection, doc, update) => {
+    const changed = { ...doc };
+    applyUpdate(changed, update);
+    checkUnique(collection, changed, doc);
+    docsIn(collection).splice(docsIn(collection).indexOf(doc), 1, changed);
+    return changed;
+};
+
+const fieldOf = (doc, path) => doc[path.slice(1)]; // '$tags' -> doc.tags
+const sortDocs = (docs, sort) => docs.sort((a, b) => {
+    for (const [key, direction] of Object.entries(sort)) {
+        if (a[key] > b[key]) return direction;
+        if (a[key] < b[key]) return -direction;
+    }
+    return 0;
+});
+
+const stages = {
+    $match: (docs, filter) => docs.filter((doc) => matches(doc, filter)),
+    $unwind: (docs, path) => docs.flatMap((doc) => (fieldOf(doc, path) || []).map((value) => ({ ...doc, [path.slice(1)]: value }))),
+    $group: (docs, spec) => {
+        if (Object.keys(spec).join() !== '_id') return unsupported('$group with anything but _id');
+        return [...new Set(docs.map((doc) => fieldOf(doc, spec._id)))].map((_id) => ({ _id }));
+    },
+    $sort: sortDocs,
+    $project: (docs, spec) => docs.map((doc) =>
+        Object.fromEntries(Object.entries(spec).filter(([, from]) => from).map(([key, from]) => [key, fieldOf(doc, from)]))),
+};
+
 Object.assign(mongoose.Collection.prototype, {
     async findOne(filter) {
         const doc = docsIn(this).find((item) => matches(item, filter));
         return doc ? { ...doc } : null;
     },
     find(filter, options = {}) {
-        const sort = Object.entries(options.sort || {});
         const found = docsIn(this).filter((item) => matches(item, filter)).map((item) => ({ ...item }));
-        found.sort((a, b) => {
-            for (const [key, direction] of sort) {
-                if (a[key] > b[key]) return direction;
-                if (a[key] < b[key]) return -direction;
-            }
-            return 0;
-        });
-        return { toArray: async () => found };
+        return { toArray: async () => sortDocs(found, options.sort || {}) };
     },
     async insertOne(doc) {
-        if (docsIn(this).some((item) => matches(item, { _id: doc._id }))) {
-            throw Object.assign(new Error('E11000 duplicate key error: _id'), { code: 11000 });
-        }
+        checkUnique(this, doc);
         docsIn(this).push({ ...doc });
         return { acknowledged: true, insertedId: doc._id };
     },
     async updateOne(filter, update) {
         const doc = docsIn(this).find((item) => matches(item, filter));
-        if (doc) applyUpdate(doc, update);
+        if (doc) changeDoc(this, doc, update);
         return { acknowledged: true, matchedCount: doc ? 1 : 0, modifiedCount: doc ? 1 : 0 };
     },
     async findOneAndUpdate(filter, update, options = {}) {
         const doc = docsIn(this).find((item) => matches(item, filter));
         if (!doc) return null;
-        const before = { ...doc };
-        applyUpdate(doc, update);
-        return options.returnDocument === 'after' ? { ...doc } : before;
+        const changed = changeDoc(this, doc, update);
+        return { ...(options.returnDocument === 'after' ? changed : doc) };
     },
     async deleteOne(filter) {
         const docs = docsIn(this);
@@ -106,7 +140,13 @@ Object.assign(mongoose.Collection.prototype, {
         const index = docs.findIndex((item) => matches(item, filter));
         return index === -1 ? null : docs.splice(index, 1)[0];
     },
-    aggregate: () => unsupported('aggregate'),
+    aggregate(pipeline) {
+        const run = (docs, stage) => {
+            const [[name, spec]] = Object.entries(stage);
+            return stages[name] ? stages[name](docs, spec) : unsupported(name);
+        };
+        return { toArray: async () => pipeline.reduce(run, docsIn(this).map((doc) => ({ ...doc }))) };
+    },
 });
 
 // Only empties the in-memory store. It never sends a delete to any database.
