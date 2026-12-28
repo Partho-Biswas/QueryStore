@@ -23,6 +23,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const shareLinkInput = document.getElementById('share-link-input');
     const copyShareLinkButton = document.getElementById('copy-share-link-button');
 
+    // Trash Modal Elements
+    const trashModal = new bootstrap.Modal(document.getElementById('trash-modal'));
+    const trashList = document.getElementById('trash-list');
+    const emptyTrashButton = document.getElementById('empty-trash-button');
+
     // --- Auth & Globals ---
 
     // Older versions saved the password here in plain text; delete any that is left
@@ -146,7 +151,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     const deleteQuery = async (queryId) => {
-        if (!confirm('Are you sure you want to delete this query?')) return;
+        const isShared = allQueries.find(q => q._id === queryId)?.isPublic;
+        const sharedNote = isShared ? ' Its shared link will stop working until you restore it.' : '';
+        if (!confirm(`Move this query to the trash? You can restore it for 30 days.${sharedNote}`)) return;
         try {
             const response = await fetch(`${API_URL}/queries/${queryId}`, { 
                 method: 'DELETE',
@@ -205,6 +212,65 @@ document.addEventListener('DOMContentLoaded', async () => {
             console.error(error.message);
             alert('Failed to generate share link.');
         }
+    };
+
+    // --- Trash ---
+
+    const fetchTrash = async () => {
+        try {
+            const response = await fetch(`${API_URL}/trash`, { headers: authHeaders });
+            if (response.status === 401) {
+                handleLogout();
+                return;
+            }
+            if (!response.ok) throw new Error('Failed to fetch the trash.');
+            renderTrash(await response.json());
+        } catch (error) {
+            console.error(error.message);
+            emptyTrashButton.disabled = true;
+            trashList.innerHTML = '<p class="text-center text-danger">Error loading the trash.</p>';
+        }
+    };
+
+    // Restores or deletes, then shows what is left
+    const changeTrash = async (method, path, failureMessage) => {
+        try {
+            const response = await fetch(`${API_URL}/trash${path}`, { method, headers: authHeaders });
+            if (!response.ok) throw new Error(failureMessage);
+        } catch (error) {
+            console.error(error.message);
+            alert(failureMessage);
+        }
+        await fetchTrash();
+    };
+
+    const renderTrash = (queries) => {
+        emptyTrashButton.disabled = queries.length === 0;
+        if (queries.length === 0) {
+            trashList.innerHTML = '<p class="text-center my-4">The trash is empty.</p>';
+            return;
+        }
+
+        trashList.innerHTML = queries.map(query => {
+            const days = Math.max(1, Math.ceil((new Date(query.removedAt) - Date.now()) / (24 * 60 * 60 * 1000)));
+            return `
+                <div class="trash-item" data-id="${query._id}">
+                    <div class="d-flex flex-column flex-sm-row justify-content-between gap-2">
+                        <div>
+                            <h6 class="mb-1">${escapeHTML(query.title)}</h6>
+                            <small>Deleted ${new Date(query.deletedAt).toLocaleDateString()}, gone for good in ${days} ${days === 1 ? 'day' : 'days'}</small>
+                        </div>
+                        <div class="text-nowrap">
+                            <button type="button" class="btn btn-sm btn-outline-primary restore-btn">
+                                <i class="bi bi-arrow-counterclockwise"></i> Restore
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-danger delete-forever-btn">Delete forever</button>
+                        </div>
+                    </div>
+                    <pre class="mt-2 mb-0">${escapeHTML(query.text)}</pre>
+                </div>
+            `;
+        }).join('');
     };
 
     // --- Rendering ---
@@ -363,6 +429,33 @@ document.addEventListener('DOMContentLoaded', async () => {
         saveQueryButton.dataset.confirming = 'false';
         saveQueryButton.textContent = 'Save Changes';
         saveQueryButton.classList.replace('btn-warning', 'btn-primary');
+    });
+
+    document.getElementById('trash-button').addEventListener('click', () => {
+        trashList.innerHTML = '';
+        emptyTrashButton.disabled = true;
+        trashModal.show();
+        fetchTrash();
+    });
+
+    trashList.addEventListener('click', async (e) => {
+        const target = e.target.closest('button');
+        if (!target) return;
+        const { id } = target.closest('.trash-item').dataset;
+
+        if (target.classList.contains('restore-btn')) {
+            target.disabled = true;
+            await changeTrash('POST', `/${id}/restore`, 'Failed to restore the query.');
+            fetchAllData();
+        } else if (target.classList.contains('delete-forever-btn')) {
+            if (!confirm('Delete this query forever? This cannot be undone.')) return;
+            changeTrash('DELETE', `/${id}`, 'Failed to delete the query.');
+        }
+    });
+
+    emptyTrashButton.addEventListener('click', () => {
+        if (!confirm('Delete everything in the trash forever? This cannot be undone.')) return;
+        changeTrash('DELETE', '', 'Failed to empty the trash.');
     });
 
     copyShareLinkButton.addEventListener('click', () => {

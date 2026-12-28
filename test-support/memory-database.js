@@ -38,6 +38,7 @@ const matchesValue = (actual, expected) => {
     return Object.entries(expected).every(([operator, value]) => {
         if (operator === '$gt') return actual > value;
         if (operator === '$lt') return actual < value;
+        if (operator === '$ne') return comparable(actual) !== comparable(value);
         if (operator === '$type' && value === 'string') return typeof actual === 'string';
         return unsupported(operator);
     });
@@ -134,6 +135,13 @@ Object.assign(mongoose.Collection.prototype, {
         const index = docs.findIndex((item) => matches(item, filter));
         if (index !== -1) docs.splice(index, 1);
         return { acknowledged: true, deletedCount: index === -1 ? 0 : 1 };
+    },
+    async deleteMany(filter) {
+        const docs = docsIn(this);
+        const kept = docs.filter((item) => !matches(item, filter));
+        const deletedCount = docs.length - kept.length;
+        docs.splice(0, docs.length, ...kept);
+        return { acknowledged: true, deletedCount };
     },
     async findOneAndDelete(filter) {
         const docs = docsIn(this);

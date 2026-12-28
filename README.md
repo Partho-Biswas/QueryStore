@@ -14,6 +14,7 @@ Experience QueryStore live: [https://querystore.onrender.com](https://querystore
 *   **User Authentication:** Secure sign-up and login system using JWT (JSON Web Tokens).
 *   **Password Reset:** One-time 6-digit code sent by email.
 *   **CRUD Operations:** Create, Read, Update, and Delete your personal queries.
+*   **Trash:** Deleted queries can be restored for 30 days.
 *   **Tagging System:** Organize queries with multiple tags for easy categorization and filtering.
 *   **Full-Text Search:** Quickly find queries by searching their title or content.
 *   **Code Highlighting:** Syntax highlighting for stored queries (using Highlight.js) to improve readability.

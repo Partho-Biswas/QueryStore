@@ -101,7 +101,12 @@
                     </div>
                 </div>
                 <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center mb-3">
-                    <h2 class="mb-2 mb-sm-0">My Queries</h2>
+                    <div class="d-flex align-items-center justify-content-between flex-shrink-0 text-nowrap me-sm-3 mb-2 mb-sm-0">
+                        <h2 class="mb-0 me-3">My Queries</h2>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="trash-button">
+                            <i class="bi bi-trash"></i> Trash
+                        </button>
+                    </div>
                     <div class="w-100 w-sm-50" style="max-width: 400px;">
                         <input type="text" class="form-control" id="search-box" placeholder="Search queries...">
                     </div>
@@ -158,6 +163,28 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
                     <button type="button" class="btn btn-primary" id="save-query-button">Save Changes</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Trash Modal -->
+    <div class="modal fade" id="trash-modal" tabindex="-1" aria-labelledby="trashModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="trashModalLabel">Trash</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="form-text mt-0">Deleted queries stay here for 30 days. After that, they are gone for good.</p>
+                    <div id="trash-list">
+                        <!-- Deleted queries will be dynamically inserted here -->
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-danger me-auto" id="empty-trash-button">Empty Trash</button>
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
                 </div>
             </div>
         </div>

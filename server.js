@@ -51,8 +51,13 @@ const querySchema = new mongoose.Schema({
     isPublic: { type: Boolean, default: false },
     isPinned: { type: Boolean, default: false },
     shareId: { type: String, unique: true, sparse: true }, // sparse index allows multiple nulls
-    createdAt: { type: Date, default: Date.now }
+    createdAt: { type: Date, default: Date.now },
+    deletedAt: { type: Date } // set while the query is in the trash
 });
+
+// MongoDB itself removes queries that have been in the trash this long. Queries without deletedAt are never removed.
+const TRASH_SECONDS = 30 * 24 * 60 * 60;
+querySchema.index({ deletedAt: 1 }, { expireAfterSeconds: TRASH_SECONDS });
 
 const Query = mongoose.model('Query', querySchema);
 
@@ -331,7 +336,7 @@ app.post('/api/reset-password', resetPasswordLimit, async (req, res) => {
 // GET /api/public/queries/:shareId - Get a shared query
 app.get('/api/public/queries/:shareId', async (req, res) => {
     try {
-        const query = await Query.findOne({ shareId: req.params.shareId, isPublic: true });
+        const query = await Query.findOne({ shareId: req.params.shareId, isPublic: true, deletedAt: null });
         if (!query) {
             return res.status(404).json({ message: 'Shared query not found.' });
         }
@@ -352,11 +357,15 @@ app.get('/api/public/queries/:shareId', async (req, res) => {
 // --- Query API Endpoints (Protected) ---
 const auth = require('./authMiddleware');
 
+// Every lookup of one query goes through one of these, so nobody can reach another user's queries
+const ownQuery = (req) => ({ _id: req.params.id, user: req.user.id, deletedAt: null });
+const ownTrashedQuery = (req) => ({ _id: req.params.id, user: req.user.id, deletedAt: { $ne: null } });
+
 // GET /api/queries - Get all queries for the logged-in user
 app.get('/api/queries', auth, async (req, res) => {
     try {
         // Sort by isPinned (descending, so true comes first) then createdAt (descending)
-        const queries = await Query.find({ user: req.user.id }).sort({ isPinned: -1, createdAt: -1 });
+        const queries = await Query.find({ user: req.user.id, deletedAt: null }).sort({ isPinned: -1, createdAt: -1 });
         res.status(200).json(queries);
     } catch (error) {
         console.error('Error fetching queries:', error);
@@ -367,7 +376,7 @@ app.get('/api/queries', auth, async (req, res) => {
 // PATCH /api/queries/:id/pin - Toggle pin status
 app.patch('/api/queries/:id/pin', auth, checkQueryId, async (req, res) => {
     try {
-        const query = await Query.findOne({ _id: req.params.id, user: req.user.id });
+        const query = await Query.findOne(ownQuery(req));
         if (!query) {
             return res.status(404).json({ message: 'Query not found or user not authorized.' });
         }
@@ -384,7 +393,7 @@ app.patch('/api/queries/:id/pin', auth, checkQueryId, async (req, res) => {
 app.get('/api/tags', auth, async (req, res) => {
     try {
         const tags = await Query.aggregate([
-            { $match: { user: new mongoose.Types.ObjectId(req.user.id) } },
+            { $match: { user: new mongoose.Types.ObjectId(req.user.id), deletedAt: null } },
             { $unwind: '$tags' },
             { $group: { _id: '$tags' } },
             { $sort: { _id: 1 } },
@@ -416,14 +425,14 @@ app.post('/api/queries', auth, checkQueryInput, async (req, res) => {
     }
 });
 
-// DELETE /api/queries/:id - Delete a query
+// DELETE /api/queries/:id - Move a query to the trash
 app.delete('/api/queries/:id', auth, checkQueryId, async (req, res) => {
     try {
-        const query = await Query.findOneAndDelete({ _id: req.params.id, user: req.user.id });
+        const query = await Query.findOneAndUpdate(ownQuery(req), { $set: { deletedAt: new Date() } });
         if (!query) {
             return res.status(404).json({ message: 'Query not found or user not authorized.' });
         }
-        res.status(200).json({ message: 'Query deleted successfully.' });
+        res.status(200).json({ message: 'Query moved to the trash.' });
     } catch (error) {
         console.error('Error deleting query:', error);
         res.status(500).json({ message: 'Error deleting query.' });
@@ -436,7 +445,7 @@ app.put('/api/queries/:id', auth, checkQueryId, checkQueryInput, async (req, res
 
     try {
         const updatedQuery = await Query.findOneAndUpdate(
-            { _id: req.params.id, user: req.user.id },
+            ownQuery(req),
             { title, text, tags: cleanTags(tags) },
             { returnDocument: 'after', runValidators: true }
         );
@@ -455,7 +464,7 @@ app.put('/api/queries/:id', auth, checkQueryId, checkQueryInput, async (req, res
 // POST /api/queries/:id/share - Generate a shareable link for a query
 app.post('/api/queries/:id/share', auth, checkQueryId, async (req, res) => {
     try {
-        const query = await Query.findOne({ _id: req.params.id, user: req.user.id });
+        const query = await Query.findOne(ownQuery(req));
 
         if (!query) {
             return res.status(404).json({ message: 'Query not found or user not authorized.' });
@@ -476,6 +485,65 @@ app.post('/api/queries/:id/share', auth, checkQueryId, async (req, res) => {
     } catch (error) {
         console.error('Error sharing query:', error);
         res.status(500).json({ message: 'Error sharing query.' });
+    }
+});
+
+// --- Trash API Endpoints (Protected) ---
+
+// GET /api/trash - Get the logged-in user's deleted queries, latest first
+app.get('/api/trash', auth, async (req, res) => {
+    try {
+        const queries = await Query.find({ user: req.user.id, deletedAt: { $ne: null } }).sort({ deletedAt: -1 });
+        res.status(200).json(queries.map(query => ({
+            _id: query._id,
+            title: query.title,
+            text: query.text,
+            tags: query.tags,
+            deletedAt: query.deletedAt,
+            removedAt: new Date(query.deletedAt.getTime() + TRASH_SECONDS * 1000) // when it is gone for good
+        })));
+    } catch (error) {
+        console.error('Error fetching trash:', error);
+        res.status(500).json({ message: 'Error fetching the trash.' });
+    }
+});
+
+// POST /api/trash/:id/restore - Put a query back
+app.post('/api/trash/:id/restore', auth, checkQueryId, async (req, res) => {
+    try {
+        const query = await Query.findOneAndUpdate(ownTrashedQuery(req), { $unset: { deletedAt: 1 } }, { returnDocument: 'after' });
+        if (!query) {
+            return res.status(404).json({ message: 'Query not found or user not authorized.' });
+        }
+        res.status(200).json(query);
+    } catch (error) {
+        console.error('Error restoring query:', error);
+        res.status(500).json({ message: 'Error restoring query.' });
+    }
+});
+
+// DELETE /api/trash/:id - Delete one query from the trash for good
+app.delete('/api/trash/:id', auth, checkQueryId, async (req, res) => {
+    try {
+        const query = await Query.findOneAndDelete(ownTrashedQuery(req));
+        if (!query) {
+            return res.status(404).json({ message: 'Query not found or user not authorized.' });
+        }
+        res.status(200).json({ message: 'Query deleted for good.' });
+    } catch (error) {
+        console.error('Error deleting query from trash:', error);
+        res.status(500).json({ message: 'Error deleting query.' });
+    }
+});
+
+// DELETE /api/trash - Delete everything in the logged-in user's trash for good
+app.delete('/api/trash', auth, async (req, res) => {
+    try {
+        const { deletedCount } = await Query.deleteMany({ user: req.user.id, deletedAt: { $ne: null } });
+        res.status(200).json({ message: 'Trash emptied.', deletedCount });
+    } catch (error) {
+        console.error('Error emptying trash:', error);
+        res.status(500).json({ message: 'Error emptying the trash.' });
     }
 });
 
