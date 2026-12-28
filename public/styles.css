@@ -13,6 +13,8 @@
     --code-color: #38bdf8;
     --pre-bg: #0b1120;
     --pre-border: #1e293b;
+    --modal-bg: #0f172a;
+    --modal-line: #334155;
 }
 
 [data-theme="light"] {
@@ -30,6 +32,8 @@
     --code-color: #6c5ce7;
     --pre-bg: #f5f3ff;
     --pre-border: #ddd6fe;
+    --modal-bg: #f5f3ff;
+    --modal-line: #c4b5fd;
 }
 
 /* Theme-specific Overrides */
@@ -146,6 +150,28 @@ textarea::placeholder,
 .form-control:focus {
     background-color: var(--input-bg);
     color: var(--text-main);
+}
+
+.form-text {
+    color: var(--text-muted);
+}
+
+/* Modals (edit and share) */
+.modal {
+    --bs-modal-bg: var(--modal-bg);
+    --bs-modal-color: var(--text-main);
+    --bs-modal-border-color: var(--modal-line);
+    --bs-modal-header-border-color: var(--modal-line);
+    --bs-modal-footer-border-color: var(--modal-line);
+}
+.modal .form-control {
+    border-color: var(--modal-line); /* the page's input border is too faint on a solid background */
+}
+.modal .form-control:focus {
+    border-color: #6c5ce7;
+}
+[data-theme="dark"] .btn-close {
+    filter: invert(1) grayscale(100%) brightness(200%);
 }
 
 /* List group for queries */
