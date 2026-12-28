@@ -151,7 +151,7 @@ You should see console messages indicating the server is running on `http://loca
 
 ### 2. Launch the Frontend
 
-Open `auth.html` or `index.html` directly in your web browser. The frontend will communicate with your local backend server.
+Open [http://localhost:3000](http://localhost:3000) in your web browser. The website files are in the `public` folder, which is the only folder the server publishes.
 
 ---
 

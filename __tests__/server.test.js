@@ -1,4 +1,6 @@
 const { clearDatabase } = require('../test-support/memory-database'); // must come before ../server
+const fs = require('fs');
+const path = require('path');
 const request = require('supertest');
 
 jest.spyOn(console, 'log').mockImplementation(() => {}); // hide the server's startup messages
@@ -18,6 +20,33 @@ afterAll(() => new Promise((resolve) => server.close(resolve)));
 it('never connects to a real database', () => {
     expect(mongoose.connection.readyState).toBe(0);
     expect(process.env.MONGO_URI).toBe('mongodb://127.0.0.1:1/never-used');
+});
+
+describe('Public files', () => {
+    const projectRoot = path.join(__dirname, '..');
+
+    it.each(['/', '/index.html', '/auth.html', '/share.html', '/app.js', '/auth.js', '/share.js', '/styles.css'])(
+        'serves %s',
+        async (url) => {
+            expect((await request(app).get(url)).statusCode).toBe(200);
+        }
+    );
+
+    // Checks every file really present, so private notes and backups on this computer are covered too
+    it('serves no other file from the project folder', async () => {
+        const rootFiles = fs.readdirSync(projectRoot, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
+        const privateFiles = [...rootFiles, '__tests__/server.test.js', 'test-support/memory-database.js', 'node_modules/express/package.json'];
+        expect(rootFiles).toContain('server.js');
+
+        const exposed = [];
+        for (const file of privateFiles) {
+            for (const prefix of ['/', '/..%2f', '/%2e%2e/']) {
+                const url = prefix + file.split('/').map(encodeURIComponent).join('/');
+                if ((await request(app).get(url)).statusCode === 200) exposed.push(url);
+            }
+        }
+        expect(exposed).toEqual([]);
+    });
 });
 
 describe('POST /signup', () => {

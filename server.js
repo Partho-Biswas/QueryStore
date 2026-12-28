@@ -5,6 +5,7 @@ const mongoose = require('mongoose');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 3000; // Use port from environment or default to 3000
@@ -12,7 +13,7 @@ const PORT = process.env.PORT || 3000; // Use port from environment or default t
 // Middleware
 app.use(cors());
 app.use(express.json());
-app.use(express.static('.')); // Serve static files from the project root
+app.use(express.static(path.join(__dirname, 'public'))); // Only the website files; never the project root
 
 // --- MongoDB Connection ---
 mongoose.connect(process.env.MONGO_URI).then(() => {
