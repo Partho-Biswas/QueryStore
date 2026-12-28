@@ -33,6 +33,20 @@ describe('Public files', () => {
         }
     );
 
+    // Files from other sites can be blocked on some networks, which breaks the whole design
+    it.each(['index.html', 'auth.html', 'share.html'])('%s loads its styles and scripts from this site', async (page) => {
+        const html = fs.readFileSync(path.join(projectRoot, 'public', page), 'utf8');
+        const files = [...html.matchAll(/<(?:script[^>]*\ssrc|link[^>]*rel="stylesheet"[^>]*\shref|link[^>]*\shref)="([^"]+)"[^>]*>/g)]
+            .filter(([tag]) => !tag.includes('rel="icon"'))
+            .map(([, url]) => url);
+        expect(files.length).toBeGreaterThan(2);
+
+        for (const file of files) {
+            expect(file).not.toMatch(/^(https?:)?\/\//);
+            expect((await request(app).get(`/${file}`)).statusCode).toBe(200);
+        }
+    });
+
     // Checks every file really present, so private notes and backups on this computer are covered too
     it('serves no other file from the project folder', async () => {
         const rootFiles = fs.readdirSync(projectRoot, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
