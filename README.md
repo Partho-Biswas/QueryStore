@@ -163,6 +163,8 @@ The project includes unit tests for the backend. To run them:
 npm test
 ```
 
+The tests keep their data in memory and never connect to MongoDB, so they are safe to run with your real `.env` in place. New test files must require `test-support/memory-database.js` before `server.js`.
+
 ---
 
 ## ☁️ Deployment Notes
