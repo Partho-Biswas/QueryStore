@@ -90,7 +90,7 @@ Follow these steps to get QueryStore up and running on your local machine.
 
 ### Prerequisites
 
-*   **Node.js (>=18.0.0):** Download and install from [nodejs.org](https://nodejs.org/).
+*   **Node.js 26:** Download and install from [nodejs.org](https://nodejs.org/).
 *   **A code editor:** (e.g., VS Code).
 
 ### 1. Clone the Repository

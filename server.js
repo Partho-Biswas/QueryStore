@@ -252,7 +252,7 @@ app.post('/api/reset-password', async (req, res) => {
         const reset = await PasswordReset.findOneAndUpdate(
             { _id: user._id, expiresAt: { $gt: new Date() }, attempts: { $lt: RESET_MAX_ATTEMPTS } },
             { $inc: { attempts: 1 } },
-            { new: true }
+            { returnDocument: 'after' }
         );
         if (!reset || !reset.codeHash) return rejectCode();
 
@@ -399,7 +399,7 @@ app.put('/api/queries/:id', auth, async (req, res) => {
         const updatedQuery = await Query.findOneAndUpdate(
             { _id: req.params.id, user: req.user.id },
             { title, text, tags: processedTags },
-            { new: true, runValidators: true }
+            { returnDocument: 'after', runValidators: true }
         );
 
         if (!updatedQuery) {
