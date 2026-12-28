@@ -45,6 +45,20 @@ const querySchema = new mongoose.Schema({
 
 const Query = mongoose.model('Query', querySchema);
 
+// Mongoose Schema & Model for password reset codes.
+// One document per user (_id is the user's _id), so request limits survive restarts.
+const passwordResetSchema = new mongoose.Schema({
+    _id: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    codeHash: { type: String }, // removed once the code has been used
+    expiresAt: { type: Date, required: true },
+    attempts: { type: Number, default: 0 },
+    sentAt: { type: Date, required: true },
+    windowStart: { type: Date, required: true },
+    sentInWindow: { type: Number, default: 1 }
+});
+
+const PasswordReset = mongoose.model('PasswordReset', passwordResetSchema);
+
 
 // --- API Endpoints ---
 
@@ -131,28 +145,128 @@ app.post('/login', async (req, res) => {
     }
 });
 
-// POST /api/reset-password - Reset a user's password (by email)
-app.post('/api/reset-password', async (req, res) => {
-    let { email, newPassword } = req.body;
+// --- Password Reset (emailed one-time code) ---
+const RESET_CODE_TTL_MS = 10 * 60 * 1000;           // a code is valid for 10 minutes
+const RESET_RESEND_WAIT_MS = 60 * 1000;             // at most one email per minute per account
+const RESET_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const RESET_MAX_EMAILS_PER_WINDOW = 5;              // and at most 5 emails per day per account
+const RESET_MAX_ATTEMPTS = 5;                       // guesses allowed per code
 
-    if (!email || !newPassword) {
-        return res.status(400).json({ message: 'Email and new password are required.' });
+// A 6-digit code is trivial to brute-force from a plain hash, so key the hash with the server secret.
+const hashResetCode = (userId, code) =>
+    crypto.createHmac('sha256', process.env.JWT_SECRET).update(`password-reset:${userId}:${code}`).digest('hex');
+
+// Emails go out through a Google Apps Script web app (see google-apps-script/Code.gs),
+// because Render's free plan blocks SMTP ports.
+const sendResetCodeEmail = async (email, code) => {
+    const response = await fetch(process.env.MAIL_SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: process.env.MAIL_SCRIPT_SECRET, to: email, code }),
+        signal: AbortSignal.timeout(30000) // the script can be slow to wake up
+    });
+
+    // Apps Script answers 200 even on failure (an HTML page if it is misconfigured), so check the body
+    const body = await response.text();
+    let result;
+    try {
+        result = JSON.parse(body);
+    } catch {
+        throw new Error(`Mail script returned HTTP ${response.status} without JSON. Check MAIL_SCRIPT_URL and that access is set to "Anyone".`);
+    }
+    if (!result.ok) {
+        throw new Error(`Mail script refused to send: ${result.error}`);
+    }
+};
+
+const issueResetCode = async (email) => {
+    const user = await User.findOne({ email });
+    if (!user) return;
+
+    const now = Date.now();
+    const previous = await PasswordReset.findById(user._id);
+    const sameWindow = previous && now - previous.windowStart < RESET_LIMIT_WINDOW_MS;
+
+    if (previous && now - previous.sentAt < RESET_RESEND_WAIT_MS) return;
+    if (sameWindow && previous.sentInWindow >= RESET_MAX_EMAILS_PER_WINDOW) return;
+
+    const code = crypto.randomInt(0, 1000000).toString().padStart(6, '0');
+    const record = {
+        codeHash: hashResetCode(user._id, code),
+        expiresAt: new Date(now + RESET_CODE_TTL_MS),
+        attempts: 0,
+        sentAt: new Date(now),
+        windowStart: sameWindow ? previous.windowStart : new Date(now),
+        sentInWindow: sameWindow ? previous.sentInWindow + 1 : 1
+    };
+
+    // Simultaneous requests: only one may claim the send. The loser matches nothing or hits a duplicate _id.
+    if (previous) {
+        const claimed = await PasswordReset.findOneAndUpdate({ _id: user._id, sentAt: previous.sentAt }, record);
+        if (!claimed) return;
+    } else {
+        await PasswordReset.create({ _id: user._id, ...record });
     }
 
-    email = email.toLowerCase().trim();
+    await sendResetCodeEmail(user.email, code);
+};
+
+// POST /api/forgot-password - Email a one-time reset code
+app.post('/api/forgot-password', (req, res) => {
+    const { email } = req.body || {};
+
+    if (typeof email !== 'string' || !email.trim()) {
+        return res.status(400).json({ message: 'Email is required.' });
+    }
+    if (!process.env.MAIL_SCRIPT_URL || !process.env.MAIL_SCRIPT_SECRET) {
+        console.error('Password reset is unavailable: MAIL_SCRIPT_URL or MAIL_SCRIPT_SECRET is not set.');
+        return res.status(503).json({ message: 'Password reset is temporarily unavailable.' });
+    }
+
+    // Reply before doing the work, so neither the answer nor its timing reveals whether the account exists
+    res.status(200).json({ message: 'If that email has an account, a 6-digit code is on its way. Check your spam folder too.' });
+
+    issueResetCode(email.toLowerCase().trim()).catch(error => {
+        console.error('Error sending password reset code:', error);
+    });
+});
+
+// POST /api/reset-password - Set a new password using the emailed code
+app.post('/api/reset-password', async (req, res) => {
+    const { email, code, newPassword } = req.body || {};
+
+    if (![email, code, newPassword].every(value => typeof value === 'string' && value.trim())) {
+        return res.status(400).json({ message: 'Email, code, and new password are required.' });
+    }
+
+    const rejectCode = () => res.status(400).json({ message: 'That code is wrong or has expired. Request a new one if needed.' });
 
     try {
-        const user = await User.findOne({ email });
-        if (!user) {
-            return res.status(404).json({ message: 'Email not found.' });
-        }
+        const user = await User.findOne({ email: email.toLowerCase().trim() });
+        if (!user) return rejectCode();
 
-        const salt = await bcrypt.genSalt(10);
-        const passwordHash = await bcrypt.hash(newPassword, salt);
+        // Count the attempt before checking it, so parallel guesses cannot get past the limit
+        const reset = await PasswordReset.findOneAndUpdate(
+            { _id: user._id, expiresAt: { $gt: new Date() }, attempts: { $lt: RESET_MAX_ATTEMPTS } },
+            { $inc: { attempts: 1 } },
+            { new: true }
+        );
+        if (!reset || !reset.codeHash) return rejectCode();
 
-        user.passwordHash = passwordHash;
-        await user.save();
+        const expected = Buffer.from(reset.codeHash, 'hex');
+        const actual = Buffer.from(hashResetCode(user._id, code.trim()), 'hex');
+        if (!crypto.timingSafeEqual(expected, actual)) return rejectCode();
 
+        const passwordHash = await bcrypt.hash(newPassword, 10);
+
+        // Use up the code first; if two requests race, only one gets to change the password
+        const claimed = await PasswordReset.findOneAndUpdate(
+            { _id: user._id, codeHash: reset.codeHash },
+            { $unset: { codeHash: 1 } }
+        );
+        if (!claimed) return rejectCode();
+
+        await User.updateOne({ _id: user._id }, { passwordHash });
         res.status(200).json({ message: 'Password reset successfully.' });
     } catch (error) {
         console.error('Error during password reset:', error);

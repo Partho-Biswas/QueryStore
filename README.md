@@ -12,6 +12,7 @@ Experience QueryStore live: [https://querystore.onrender.com](https://querystore
 ## ✨ Features
 
 *   **User Authentication:** Secure sign-up and login system using JWT (JSON Web Tokens).
+*   **Password Reset:** One-time 6-digit code sent by email.
 *   **CRUD Operations:** Create, Read, Update, and Delete your personal queries.
 *   **Tagging System:** Organize queries with multiple tags for easy categorization and filtering.
 *   **Full-Text Search:** Quickly find queries by searching their title or content.
@@ -125,9 +126,12 @@ Create a file named `.env` in the root of your project directory and add the fol
 ```env
 MONGO_URI=your_mongodb_atlas_connection_string
 JWT_SECRET=your_secret_jwt_key
+MAIL_SCRIPT_URL=your_apps_script_web_app_url
+MAIL_SCRIPT_SECRET=your_apps_script_secret
 ```
 *   Replace `your_mongodb_atlas_connection_string` with the URI obtained from MongoDB Atlas. Remember to substitute `<password>` in the URI with your actual database user password.
 *   Replace `your_secret_jwt_key` with a long, random string. You can generate one using `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+*   `MAIL_SCRIPT_URL` and `MAIL_SCRIPT_SECRET` are used to email password reset codes from a Gmail account. Paste `google-apps-script/Code.gs` into a new project at [script.google.com](https://script.google.com) and follow the setup steps at the top of that file. Without them the app still runs, but password reset is unavailable.
 
 **Important:** Ensure `.env` is included in your `.gitignore` to prevent sensitive information from being committed to version control.
 
@@ -163,7 +167,7 @@ npm test
 
 ## ☁️ Deployment Notes
 
-This is a full-stack application and requires a hosting environment that supports Node.js. An example deployment can be found on Render: [https://querystore.onrender.com](https://querystore.onrender.com). It cannot be deployed on static-only hosts like GitHub Pages. When deploying, ensure your `MONGO_URI` and `JWT_SECRET` environment variables are securely configured in your hosting service's dashboard.
+This is a full-stack application and requires a hosting environment that supports Node.js. An example deployment can be found on Render: [https://querystore.onrender.com](https://querystore.onrender.com). It cannot be deployed on static-only hosts like GitHub Pages. When deploying, ensure your `MONGO_URI`, `JWT_SECRET`, `MAIL_SCRIPT_URL`, and `MAIL_SCRIPT_SECRET` environment variables are securely configured in your hosting service's dashboard.
 
 ---
 

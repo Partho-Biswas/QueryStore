@@ -13,9 +13,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const rememberMe = document.getElementById('remember-me');
 
     // --- Reset Password Elements ---
+    const forgotForm = document.getElementById('forgot-form');
     const resetForm = document.getElementById('reset-form');
     const resetEmailInput = document.getElementById('reset-email');
+    const resetCodeInput = document.getElementById('reset-code');
     const resetPasswordInput = document.getElementById('reset-password');
+    const resetConfirmPasswordInput = document.getElementById('reset-confirm-password');
+    const sendCodeButton = document.getElementById('send-code-button');
+    const resendCodeButton = document.getElementById('resend-code-button');
+    const resetPasswordButton = document.getElementById('reset-password-button');
     const resetErrorDiv = document.getElementById('reset-error');
     const resetSuccessDiv = document.getElementById('reset-success');
     const forgotPasswordLink = document.getElementById('forgot-password-link');
@@ -44,11 +50,37 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
     
+    // Reset tab has two steps: 'email' (ask for a code) and 'code' (enter it with a new password)
+    const showResetStep = (step) => {
+        forgotForm.classList.toggle('d-none', step !== 'email');
+        resetForm.classList.toggle('d-none', step !== 'code');
+        if (step === 'code') resetCodeInput.focus();
+    };
+
+    // The server sends at most one code per minute, so hold the button for the same time
+    let resendTimer;
+    const startResendCountdown = () => {
+        let seconds = 60;
+        clearInterval(resendTimer);
+        const tick = () => {
+            resendCodeButton.disabled = seconds > 0;
+            resendCodeButton.textContent = seconds > 0 ? `Send a new code (${seconds}s)` : 'Send a new code';
+            if (seconds-- <= 0) clearInterval(resendTimer);
+        };
+        tick();
+        resendTimer = setInterval(tick, 1000);
+    };
+
     // Resets forms and messages
     const clearAllForms = () => {
         if (loginForm) loginForm.reset();
         if (signupForm) signupForm.reset();
-        if (resetForm) resetForm.reset();
+        if (forgotForm) forgotForm.reset();
+        if (resetForm) {
+            resetForm.reset();
+            resetPasswordButton.disabled = false;
+            showResetStep('email');
+        }
         if (loginErrorDiv) loginErrorDiv.textContent = '';
         if (signupErrorDiv) signupErrorDiv.textContent = '';
         if (resetErrorDiv) resetErrorDiv.textContent = '';
@@ -104,53 +136,81 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Reset Password Form Submission
+    // Step 1: request a reset code by email (also used by "Send a new code")
+    const requestResetCode = async () => {
+        resetErrorDiv.textContent = '';
+        resetSuccessDiv.textContent = '';
+        sendCodeButton.disabled = true;
+
+        try {
+            const response = await fetch('/api/forgot-password', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: resetEmailInput.value.trim() }),
+            });
+            const data = await response.json();
+
+            if (response.ok) {
+                resetSuccessDiv.textContent = data.message;
+                showResetStep('code');
+                startResendCountdown();
+            } else {
+                resetErrorDiv.textContent = data.message || 'Could not send the code.';
+            }
+        } catch (error) {
+            console.error('Error requesting reset code:', error);
+            resetErrorDiv.textContent = 'Could not connect to the server.';
+        } finally {
+            sendCodeButton.disabled = false;
+        }
+    };
+
+    if (forgotForm) {
+        forgotForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            requestResetCode();
+        });
+        resendCodeButton.addEventListener('click', requestResetCode);
+    }
+
+    // Step 2: submit the code with the new password
     if (resetForm) {
         resetForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-            
-            // Two-step confirmation via popup
-            if (!confirm('Are you sure you want to reset your password? This action cannot be undone.')) {
-                return;
-            }
-
-            // Proceed with reset
             resetErrorDiv.textContent = '';
             resetSuccessDiv.textContent = '';
 
-            const email = resetEmailInput.value.trim();
             const newPassword = resetPasswordInput.value;
-
-            if (!email || !newPassword) {
-                resetErrorDiv.textContent = 'Both fields are required.';
+            if (newPassword !== resetConfirmPasswordInput.value) {
+                resetErrorDiv.textContent = 'Passwords do not match.';
                 return;
             }
 
+            resetPasswordButton.disabled = true;
             try {
                 const response = await fetch('/api/reset-password', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email, newPassword }),
+                    body: JSON.stringify({
+                        email: resetEmailInput.value.trim(),
+                        code: resetCodeInput.value.trim(),
+                        newPassword,
+                    }),
                 });
+                const data = await response.json();
 
                 if (response.ok) {
-                    const data = await response.json();
-                    resetSuccessDiv.textContent = data.message || 'Password reset successful!';
-                    resetForm.reset();
-                    
-                    // Switch back to login after a delay
-                    setTimeout(() => {
-                        const loginTab = new bootstrap.Tab(loginTabButton);
-                        loginTab.show();
-                        resetSuccessDiv.textContent = '';
-                    }, 2000);
+                    localStorage.removeItem('loginPassword'); // the remembered password is now out of date
+                    resetSuccessDiv.textContent = data.message;
+                    setTimeout(() => new bootstrap.Tab(loginTabButton).show(), 2000);
                 } else {
-                    const errorData = await response.json();
-                    resetErrorDiv.textContent = errorData.message || 'Error resetting password.';
+                    resetErrorDiv.textContent = data.message || 'Error resetting password.';
+                    resetPasswordButton.disabled = false;
                 }
             } catch (error) {
                 console.error('Error during password reset:', error);
                 resetErrorDiv.textContent = 'Could not connect to the server.';
+                resetPasswordButton.disabled = false;
             }
         });
     }
