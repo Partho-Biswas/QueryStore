@@ -195,6 +195,42 @@ textarea::placeholder,
     overflow-y: auto;
 }
 
+/* Folders */
+.folder-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 12px;
+}
+.folder-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px;
+    background-color: var(--item-bg);
+    color: var(--text-main);
+    border: 1px solid var(--modal-line);
+    border-radius: 0.5rem;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+.folder-card:hover,
+.folder-card:focus-visible {
+    border-color: #6c5ce7;
+    color: var(--text-main);
+}
+.folder-card .bi {
+    font-size: 1.5rem;
+    color: #f0b429;
+}
+.open-folder .bi-folder2-open {
+    color: #f0b429;
+}
+.pick-query {
+    padding-top: 6px;
+    padding-bottom: 6px;
+    overflow-wrap: anywhere;
+}
+
 /* List group for queries */
 .list-group-item {
     background-color: var(--item-bg);

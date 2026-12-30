@@ -39,6 +39,7 @@ const matchesValue = (actual, expected) => {
         if (operator === '$gt') return actual > value;
         if (operator === '$lt') return actual < value;
         if (operator === '$ne') return comparable(actual) !== comparable(value);
+        if (operator === '$in') return value.some((item) => comparable(item) === comparable(actual));
         if (operator === '$type' && value === 'string') return typeof actual === 'string';
         return unsupported(operator);
     });
@@ -123,6 +124,11 @@ Object.assign(mongoose.Collection.prototype, {
         const doc = docsIn(this).find((item) => matches(item, filter));
         if (doc) changeDoc(this, doc, update);
         return { acknowledged: true, matchedCount: doc ? 1 : 0, modifiedCount: doc ? 1 : 0 };
+    },
+    async updateMany(filter, update) {
+        const docs = docsIn(this).filter((item) => matches(item, filter));
+        for (const doc of docs) changeDoc(this, doc, update);
+        return { acknowledged: true, matchedCount: docs.length, modifiedCount: docs.length };
     },
     async findOneAndUpdate(filter, update, options = {}) {
         const doc = docsIn(this).find((item) => matches(item, filter));

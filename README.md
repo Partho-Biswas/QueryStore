@@ -18,6 +18,7 @@ Experience QueryStore live: [https://querystore.onrender.com](https://querystore
 *   **CRUD Operations:** Create, Read, Update, and Delete your personal queries.
 *   **Trash:** Deleted queries can be restored for 30 days.
 *   **Version History:** The last 20 versions of each query are kept and can be restored.
+*   **Folders:** Group queries into folders, and move many at once. Deleting a folder keeps its queries.
 *   **Tagging System:** Organize queries with multiple tags for easy categorization and filtering.
 *   **Full-Text Search:** Quickly find queries by searching their title or content.
 *   **Code Highlighting:** Syntax highlighting for stored queries (using Highlight.js) to improve readability.

@@ -47,6 +47,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     const API_URL = '/api';
     let allQueries = [];
     let activeTagFilter = null;
+    let folders = [];
+
+    // The open folder is part of the page address, so the browser's back button and refresh work as expected
+    const getOpenFolder = () => {
+        const id = window.location.hash.match(/^#folder=([0-9a-f]{24})$/)?.[1];
+        return folders.find(folder => folder._id === id) || null;
+    };
+    const goToFolder = (folderId) => { window.location.hash = folderId ? `folder=${folderId}` : ''; };
+    const folderOf = (query) => folders.find(folder => folder._id === query.folder) || null;
 
     // --- Theme Toggle Logic ---
     const themeToggle = document.getElementById('theme-toggle');
@@ -114,13 +123,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const fetchQueries = async () => {
         try {
-            const response = await fetch(`${API_URL}/queries`, { headers: authHeaders });
-            if (response.status === 401) {
+            // Together, so that queries never show up outside their folder for a moment
+            const responses = await Promise.all(['queries', 'folders'].map(name => fetch(`${API_URL}/${name}`, { headers: authHeaders })));
+            if (responses.some(response => response.status === 401)) {
                 handleLogout(); // the login expired; keeps the theme and remembered username
                 return;
             }
-            if (!response.ok) throw new Error('Failed to fetch queries.');
-            allQueries = await response.json();
+            if (!responses.every(response => response.ok)) throw new Error('Failed to fetch queries.');
+            [allQueries, folders] = await Promise.all(responses.map(response => response.json()));
+            showFolderChoice();
             showMatchingQueries();
         } catch (error) {
             console.error(error.message);
@@ -143,18 +154,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     };
 
-    const addQuery = async (title, text, tags) => {
+    const addQuery = async (title, text, tags, folderId) => {
         try {
             const response = await fetch(`${API_URL}/queries`, {
                 method: 'POST',
                 headers: authHeaders,
-                body: JSON.stringify({ title, text, tags }),
+                body: JSON.stringify({ title, text, tags, folderId }),
             });
             if (!response.ok) throw new Error('Failed to save query.');
             addQueryForm.reset();
-            // Show everything, so the new query is never hidden by a filter or search
+            // Go where the new query is, so it is never hidden by a filter, a search, or another folder
             activeTagFilter = null;
             searchBox.value = '';
+            goToFolder(folderId);
+            queryFolderSelect.value = folderId || '';
             fetchAllData();
         } catch (error) {
             console.error(error.message);
@@ -320,6 +333,196 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     };
 
+    // --- Folders ---
+
+    const queryFolderSelect = document.getElementById('query-folder');
+    const folderNameModal = new bootstrap.Modal(document.getElementById('folder-name-modal'));
+    const folderNameInput = document.getElementById('folder-name');
+    const folderNameError = document.getElementById('folder-name-error');
+    const moveModal = new bootstrap.Modal(document.getElementById('move-modal'));
+    const moveFolderSelect = document.getElementById('move-folder');
+    const moveNewFolderInput = document.getElementById('move-new-folder');
+    const moveError = document.getElementById('move-error');
+    const addToFolderModal = new bootstrap.Modal(document.getElementById('add-to-folder-modal'));
+    const addToFolderForm = document.getElementById('add-to-folder-form');
+    const addToFolderSave = document.getElementById('add-to-folder-save');
+    const addToFolderError = document.getElementById('add-to-folder-error');
+
+    // Returns the answer, or throws an error with a message for the user
+    const sendFolderChange = async (method, path, body) => {
+        let response;
+        try {
+            response = await fetch(`${API_URL}${path}`, { method, headers: authHeaders, body: body && JSON.stringify(body) });
+        } catch {
+            throw new Error('Could not connect to the server.');
+        }
+        if (response.status === 401) handleLogout();
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || 'Something went wrong. Please try again.');
+        return data;
+    };
+
+    const moveQueries = (queryIds, folderId) => sendFolderChange('POST', '/queries/move', { queryIds, folderId });
+
+    const folderOptions = () => [
+        '<option value="">No folder</option>',
+        ...folders.map(folder => `<option value="${folder._id}">${escapeHTML(folder.name)}</option>`),
+    ].join('');
+
+    // The folder field of the "New Query" form. Keeps what was chosen; at first that is the open folder.
+    let hasFolderChoice = false;
+    const showFolderChoice = () => {
+        const chosen = hasFolderChoice ? queryFolderSelect.value : getOpenFolder()?._id;
+        hasFolderChoice = true;
+        queryFolderSelect.innerHTML = folderOptions();
+        queryFolderSelect.value = folders.some(folder => folder._id === chosen) ? chosen : '';
+        document.getElementById('query-folder-field').classList.toggle('d-none', folders.length === 0);
+    };
+
+    const renderFolders = (openFolder, isFiltering) => {
+        document.getElementById('open-folder').classList.toggle('d-none', !openFolder);
+        document.getElementById('open-folder-name').textContent = openFolder?.name || '';
+
+        const folderList = document.getElementById('folder-list');
+        folderList.classList.toggle('d-none', Boolean(openFolder) || isFiltering || folders.length === 0);
+        folderList.innerHTML = folders.map(folder => {
+            const count = allQueries.filter(query => query.folder === folder._id).length;
+            return `
+                <a class="folder-card" href="#folder=${folder._id}">
+                    <i class="bi bi-folder-fill"></i>
+                    <span>
+                        <span class="fw-bold">${escapeHTML(folder.name)}</span><br>
+                        ${count} ${count === 1 ? 'query' : 'queries'}
+                    </span>
+                </a>
+            `;
+        }).join('');
+    };
+
+    window.addEventListener('hashchange', () => {
+        activeTagFilter = null;
+        searchBox.value = '';
+        document.querySelectorAll('#tags-list .btn').forEach(b => b.classList.remove('active'));
+        queryFolderSelect.value = getOpenFolder()?._id || '';
+        showMatchingQueries();
+    });
+
+    // Runs action when the form is sent. Closes the window if it worked, and otherwise shows why not.
+    const onFolderSubmit = (formId, modal, errorDiv, action) => {
+        const form = document.getElementById(formId);
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const button = document.querySelector(`#${formId} [type="submit"], [type="submit"][form="${formId}"]`);
+            errorDiv.textContent = '';
+            button.disabled = true;
+            try {
+                await action();
+                modal.hide();
+            } catch (error) {
+                errorDiv.textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+            fetchAllData();
+        });
+    };
+
+    // New folder, and rename
+    let renamedFolder = null; // null while making a new folder
+    const openFolderName = (folder) => {
+        renamedFolder = folder;
+        document.getElementById('folderNameModalLabel').textContent = folder ? 'Rename folder' : 'New folder';
+        folderNameInput.value = folder?.name || '';
+        folderNameError.textContent = '';
+        folderNameModal.show();
+    };
+    document.getElementById('folder-name-modal').addEventListener('shown.bs.modal', () => folderNameInput.select());
+    document.getElementById('new-folder-button').addEventListener('click', () => openFolderName(null));
+    document.getElementById('rename-folder-button').addEventListener('click', () => openFolderName(getOpenFolder()));
+    onFolderSubmit('folder-name-form', folderNameModal, folderNameError, async () => {
+        const name = folderNameInput.value;
+        if (renamedFolder) {
+            await sendFolderChange('PUT', `/folders/${renamedFolder._id}`, { name });
+            return;
+        }
+        const folder = await sendFolderChange('POST', '/folders', { name });
+        folders.push(folder); // so that it can be opened before everything is loaded again
+        showFolderChoice();
+        goToFolder(folder._id);
+    });
+
+    document.getElementById('delete-folder-button').addEventListener('click', async () => {
+        const folder = getOpenFolder();
+        if (!confirm(`Delete the folder "${folder.name}"? Its queries are kept, and go back to the main page.`)) return;
+        try {
+            await sendFolderChange('DELETE', `/folders/${folder._id}`);
+            goToFolder(null);
+        } catch (error) {
+            alert(error.message);
+        }
+        fetchAllData();
+    });
+
+    // Move one query
+    const NEW_FOLDER = 'new';
+    let movedQueryId = null;
+    const showNewFolderField = () => {
+        const isNew = moveFolderSelect.value === NEW_FOLDER;
+        document.getElementById('move-new-folder-field').classList.toggle('d-none', !isNew);
+        moveNewFolderInput.required = isNew;
+        if (isNew) moveNewFolderInput.focus();
+    };
+    const openMove = (query) => {
+        movedQueryId = query._id;
+        document.getElementById('move-query-title').textContent = query.title;
+        moveFolderSelect.innerHTML = `${folderOptions()}<option value="${NEW_FOLDER}">New folder...</option>`;
+        moveFolderSelect.value = folderOf(query)?._id || '';
+        moveNewFolderInput.value = '';
+        moveError.textContent = '';
+        showNewFolderField();
+        moveModal.show();
+    };
+    moveFolderSelect.addEventListener('change', showNewFolderField);
+    onFolderSubmit('move-form', moveModal, moveError, async () => {
+        let folderId = moveFolderSelect.value || null;
+        if (folderId === NEW_FOLDER) {
+            folderId = (await sendFolderChange('POST', '/folders', { name: moveNewFolderInput.value }))._id;
+        }
+        await moveQueries([movedQueryId], folderId);
+    });
+
+    // Add many queries to the open folder
+    const pickedQueryIds = () => [...addToFolderForm.querySelectorAll('input:checked')].map(input => input.value);
+    const showPickedCount = () => {
+        const count = pickedQueryIds().length;
+        addToFolderSave.disabled = count === 0;
+        addToFolderSave.textContent = count === 0 ? 'Add' : `Add ${count}`;
+    };
+    document.getElementById('add-to-folder-button').addEventListener('click', () => {
+        const openFolder = getOpenFolder();
+        // Queries without a folder first, because those are the ones most likely to be added
+        const others = allQueries.filter(query => folderOf(query) !== openFolder)
+            .sort((a, b) => Boolean(folderOf(a)) - Boolean(folderOf(b)));
+        document.getElementById('addToFolderModalLabel').textContent = `Add queries to "${openFolder.name}"`;
+        addToFolderError.textContent = '';
+        addToFolderForm.innerHTML = others.map(query => {
+            const folder = folderOf(query);
+            return `
+                <div class="form-check pick-query">
+                    <input class="form-check-input" type="checkbox" id="pick-${query._id}" value="${query._id}">
+                    <label class="form-check-label" for="pick-${query._id}">
+                        ${escapeHTML(query.title)}
+                        ${folder ? `<span class="badge bg-secondary"><i class="bi bi-folder"></i> ${escapeHTML(folder.name)}</span>` : ''}
+                    </label>
+                </div>
+            `;
+        }).join('') || '<p class="text-center my-4">All your queries are already in this folder.</p>';
+        showPickedCount();
+        addToFolderModal.show();
+    });
+    addToFolderForm.addEventListener('change', showPickedCount);
+    onFolderSubmit('add-to-folder-form', addToFolderModal, addToFolderError, () => moveQueries(pickedQueryIds(), getOpenFolder()._id));
+
     // --- Trash ---
 
     const fetchTrash = async () => {
@@ -381,20 +584,32 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // --- Rendering ---
 
-    // The only way the list is drawn, so it always agrees with the chosen tag and the search box
+    // The only way the list is drawn, so it always agrees with the open folder, the chosen tag, and the search box.
+    // The main page shows the folders and the queries outside them, but a tag or a search there looks in all folders.
     const showMatchingQueries = () => {
         const searchTerm = searchBox.value.toLowerCase();
-        renderQueries(allQueries.filter(q =>
+        const isFiltering = Boolean(activeTagFilter || searchTerm);
+        const openFolder = getOpenFolder();
+        const queries = allQueries.filter(q =>
+            (openFolder || !isFiltering ? folderOf(q) === openFolder : true) &&
             (!activeTagFilter || (q.tags || []).includes(activeTagFilter)) &&
             (q.title.toLowerCase().includes(searchTerm) || q.text.toLowerCase().includes(searchTerm))
-        ));
+        );
+
+        let emptyMessage = 'No queries match.';
+        if (!isFiltering && openFolder) emptyMessage = 'This folder is empty. Use "Add queries" to fill it.';
+        else if (allQueries.length === 0) emptyMessage = 'No queries saved yet.';
+        else if (!isFiltering) emptyMessage = 'All your queries are in folders.';
+
+        searchBox.placeholder = openFolder ? 'Search in this folder...' : 'Search queries...';
+        renderFolders(openFolder, isFiltering);
+        renderQueries(queries, emptyMessage, !openFolder);
     };
 
-    const renderQueries = (queries) => {
+    const renderQueries = (queries, emptyMessage, showFolderNames) => {
         queryList.innerHTML = '';
         if (queries.length === 0) {
-            const message = allQueries.length === 0 ? 'No queries saved yet.' : 'No queries match.';
-            queryList.innerHTML = `<p class="text-center text-muted">${message}</p>`;
+            queryList.innerHTML = `<p class="text-center text-muted">${emptyMessage}</p>`;
             return;
         }
 
@@ -405,6 +620,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             
             const tagsHtml = (query.tags || []).map(tag => `<span class="badge bg-secondary me-1">${escapeHTML(tag)}</span>`).join('');
             const sharedHtml = hasWorkingLink(query) ? '<span class="badge bg-primary me-1"><i class="bi bi-link-45deg"></i> Shared</span>' : '';
+            const folder = showFolderNames && folderOf(query);
+            const folderHtml = folder ? `<a class="badge bg-secondary text-decoration-none me-1" href="#folder=${folder._id}"><i class="bi bi-folder"></i> ${escapeHTML(folder.name)}</a>` : '';
             const pinClass = query.isPinned ? 'active text-warning' : 'text-muted';
 
             queryItem.innerHTML = `
@@ -422,7 +639,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         <small>${new Date(query.createdAt).toLocaleString()}</small>
                     </div>
                 </div>
-                <div class="mb-2">${sharedHtml}${tagsHtml}</div>
+                <div class="mb-2">${folderHtml}${sharedHtml}${tagsHtml}</div>
                 <div class="query-content mt-2">
                     <pre><code class="sql">${escapeHTML(query.text)}</code></pre>
                 </div>
@@ -432,6 +649,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     </button>
                     <button class="btn btn-sm btn-outline-secondary history-btn">
                         <i class="bi bi-clock-history"></i> History
+                    </button>
+                    <button class="btn btn-sm btn-outline-secondary move-btn">
+                        <i class="bi bi-folder-symlink"></i> Move
                     </button>
                     <button class="btn btn-sm btn-outline-primary edit-btn">
                         <i class="bi bi-pencil-square"></i> Edit
@@ -477,7 +697,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const title = queryTitleInput.value.trim();
         const text = queryTextInput.value.trim();
         const tags = processTags(queryTagsInput.value);
-        if (title && text) addQuery(title, text, tags);
+        if (title && text) addQuery(title, text, tags, queryFolderSelect.value || null);
     });
 
     queryList.addEventListener('click', (e) => {
@@ -515,6 +735,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             document.getElementById('share-days').value = 'forever';
             renderShare();
             shareModal.show();
+        } else if (target.classList.contains('move-btn')) {
+            openMove(allQueries.find(q => q._id === queryId));
         } else if (target.classList.contains('history-btn')) {
             historyQueryId = queryId;
             historyList.innerHTML = '';

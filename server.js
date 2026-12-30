@@ -22,6 +22,7 @@ app.use((req, res, next) => {
     req.body ??= {}; // missing when a request has no JSON, and the routes below read from it
     next();
 });
+app.get('/index.html', (req, res) => res.redirect('/')); // the same page, for old bookmarks
 app.use(express.static(path.join(__dirname, 'public'))); // Only the website files; never the project root
 
 // --- MongoDB Connection ---
@@ -46,6 +47,16 @@ userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { email:
 
 const User = mongoose.model('User', userSchema);
 
+// Mongoose Schema & Model for Folders. Which queries are inside is stored on the queries themselves.
+const MAX_FOLDER_NAME = 50;
+const folderSchema = new mongoose.Schema({
+    name: { type: String, required: true, trim: true, maxlength: MAX_FOLDER_NAME },
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }
+});
+folderSchema.index({ user: 1, name: 1 }, { unique: true });
+
+const Folder = mongoose.model('Folder', folderSchema);
+
 // An earlier version of a query, kept inside the query itself so that both are always deleted together
 const versionSchema = new mongoose.Schema({
     title: { type: String, required: true },
@@ -61,6 +72,7 @@ const querySchema = new mongoose.Schema({
     text: { type: String, required: true },
     tags: [{ type: String, trim: true }],
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    folder: { type: mongoose.Schema.Types.ObjectId, ref: 'Folder' }, // missing when it is in no folder
     isPublic: { type: Boolean, default: false },
     isPinned: { type: Boolean, default: false },
     shareId: { type: String, unique: true, sparse: true }, // sparse index allows multiple nulls
@@ -120,7 +132,7 @@ pendingEmailSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 }); // MongoD
 const PendingEmail = mongoose.model('PendingEmail', pendingEmailSchema);
 
 // Without this, a unique index that MongoDB refuses to create goes unnoticed
-for (const model of [User, Query, PasswordReset, PendingEmail]) {
+for (const model of [User, Folder, Query, PasswordReset, PendingEmail]) {
     model.on('index', (error) => {
         if (error) console.error(`Could not create the indexes for ${model.modelName}:`, error.message);
     });
@@ -577,6 +589,7 @@ app.post('/api/account/delete', ownerOnly, async (req, res) => {
         // The user goes last: if something fails halfway, they can still log in and try again,
         // and no shared link is left working without an owner
         await Query.deleteMany({ user });
+        await Folder.deleteMany({ user });
         await PendingEmail.deleteMany({ user });
         await PasswordReset.deleteOne({ _id: user });
         await User.deleteOne({ _id: user });
@@ -619,6 +632,10 @@ app.get('/api/public/queries/:shareId', async (req, res) => {
 // Every lookup of one query goes through one of these, so nobody can reach another user's queries
 const ownQuery = (req) => ({ _id: req.params.id, user: req.user.id, deletedAt: null });
 const ownTrashedQuery = (req) => ({ _id: req.params.id, user: req.user.id, deletedAt: { $ne: null } });
+
+// Returns the user's folder, or null if there is no such folder or it belongs to someone else
+const findOwnFolder = async (req, folderId) =>
+    (mongoose.isObjectIdOrHexString(folderId) ? Folder.findOne({ _id: folderId, user: req.user.id }) : null);
 
 // GET /api/queries - Get all queries for the logged-in user
 app.get('/api/queries', auth, async (req, res) => {
@@ -667,14 +684,20 @@ app.get('/api/tags', auth, async (req, res) => {
 
 // POST /api/queries - Create a new query for the logged-in user
 app.post('/api/queries', auth, checkQueryInput, async (req, res) => {
-    const { title, text, tags } = req.body;
+    const { title, text, tags, folderId } = req.body;
 
     try {
+        const folder = folderId == null ? null : await findOwnFolder(req, folderId);
+        if (folderId != null && !folder) {
+            return res.status(404).json({ message: 'That folder was not found.' });
+        }
+
         const newQuery = new Query({
             title,
             text,
             tags: cleanTags(tags),
-            user: req.user.id
+            user: req.user.id,
+            folder: folder?._id
         });
         await newQuery.save();
         res.status(201).json(newQuery);
@@ -820,6 +843,127 @@ app.delete('/api/queries/:id/share', auth, checkQueryId, async (req, res) => {
     } catch (error) {
         console.error('Error turning off link:', error);
         res.status(500).json({ message: 'Error turning off the link.' });
+    }
+});
+
+// --- Folder API Endpoints (Protected) ---
+
+// Returns the cleaned-up name, or answers the request and returns null if the name cannot be used
+const checkFolderName = async (req, res) => {
+    if (!isText(req.body.name)) {
+        res.status(400).json({ message: 'A folder name is required.' });
+        return null;
+    }
+    const name = req.body.name.trim();
+    if (name.length > MAX_FOLDER_NAME) {
+        res.status(400).json({ message: `A folder name can have at most ${MAX_FOLDER_NAME} characters.` });
+        return null;
+    }
+    const folders = await Folder.find({ user: req.user.id });
+    const isTaken = folders.some(folder => folder.id !== req.params.id && folder.name.toLowerCase() === name.toLowerCase());
+    if (isTaken) {
+        res.status(409).json({ message: 'You already have a folder with that name.' });
+        return null;
+    }
+    return name;
+};
+
+// Two requests at the same moment can both pass the check above; the database lets only one in
+const answerFolderError = (res, error, message) => {
+    if (error.code === 11000) {
+        return res.status(409).json({ message: 'You already have a folder with that name.' });
+    }
+    console.error(message, error);
+    res.status(500).json({ message });
+};
+
+const checkFolderId = (req, res, next) => {
+    if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+        return res.status(404).json({ message: 'That folder was not found.' });
+    }
+    next();
+};
+
+// GET /api/folders - Get the logged-in user's folders
+app.get('/api/folders', auth, async (req, res) => {
+    try {
+        const folders = await Folder.find({ user: req.user.id });
+        folders.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' }));
+        res.status(200).json(folders.map(({ _id, name }) => ({ _id, name })));
+    } catch (error) {
+        console.error('Error fetching folders:', error);
+        res.status(500).json({ message: 'Error fetching folders.' });
+    }
+});
+
+// POST /api/folders - Create a folder
+app.post('/api/folders', auth, async (req, res) => {
+    try {
+        const name = await checkFolderName(req, res);
+        if (!name) return;
+        const { _id } = await Folder.create({ name, user: req.user.id });
+        res.status(201).json({ _id, name });
+    } catch (error) {
+        answerFolderError(res, error, 'Error creating the folder.');
+    }
+});
+
+// PUT /api/folders/:id - Rename a folder
+app.put('/api/folders/:id', auth, checkFolderId, async (req, res) => {
+    try {
+        const name = await checkFolderName(req, res);
+        if (!name) return;
+        const folder = await Folder.findOneAndUpdate({ _id: req.params.id, user: req.user.id }, { $set: { name } });
+        if (!folder) {
+            return res.status(404).json({ message: 'That folder was not found.' });
+        }
+        res.status(200).json({ _id: folder._id, name });
+    } catch (error) {
+        answerFolderError(res, error, 'Error renaming the folder.');
+    }
+});
+
+// DELETE /api/folders/:id - Delete a folder. Its queries are kept, and are then in no folder.
+app.delete('/api/folders/:id', auth, checkFolderId, async (req, res) => {
+    try {
+        const folder = await findOwnFolder(req, req.params.id);
+        if (!folder) {
+            return res.status(404).json({ message: 'That folder was not found.' });
+        }
+        // Also the ones in the trash, so that they can be restored without their folder
+        await Query.updateMany({ user: req.user.id, folder: folder._id }, { $unset: { folder: 1 } });
+        await Folder.deleteOne({ _id: folder._id, user: req.user.id });
+        res.status(200).json({ message: 'Folder deleted. Its queries were kept.' });
+    } catch (error) {
+        console.error('Error deleting folder:', error);
+        res.status(500).json({ message: 'Error deleting the folder.' });
+    }
+});
+
+// POST /api/queries/move - Put one or more queries into a folder, or into none when folderId is null
+app.post('/api/queries/move', auth, async (req, res) => {
+    const { queryIds, folderId } = req.body;
+    const isIdList = Array.isArray(queryIds) && queryIds.length > 0 && queryIds.every(id => mongoose.isObjectIdOrHexString(id));
+    if (!isIdList || folderId === undefined) {
+        return res.status(400).json({ message: 'Choose the queries and the folder.' });
+    }
+
+    try {
+        const folder = folderId === null ? null : await findOwnFolder(req, folderId);
+        if (folderId !== null && !folder) {
+            return res.status(404).json({ message: 'That folder was not found.' });
+        }
+        const { matchedCount } = await Query.updateMany(
+            { _id: { $in: queryIds }, user: req.user.id, deletedAt: null },
+            folder ? { $set: { folder: folder._id } } : { $unset: { folder: 1 } }
+        );
+        if (matchedCount === 0) {
+            return res.status(404).json({ message: 'Query not found or user not authorized.' });
+        }
+        res.status(200).json({ message: 'Moved.', movedCount: matchedCount });
+    } catch (error) {
+        console.error('Error moving queries:', error);
+        res.status(500).json({ message: 'Error moving queries.' });
     }
 });
 

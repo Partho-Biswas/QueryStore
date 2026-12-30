@@ -120,7 +120,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const handleLoginSuccess = (data) => {
         localStorage.setItem('token', data.token);
         localStorage.setItem('username', data.user.username);
-        window.location.href = 'index.html';
+        window.location.href = '/';
     };
 
     // --- Page Initialization ---
@@ -130,7 +130,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Redirect if already logged in
     if (localStorage.getItem('token')) {
-        window.location.href = 'index.html';
+        window.location.href = '/';
         return;
     }
 

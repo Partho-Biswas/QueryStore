@@ -30,7 +30,17 @@ it('never connects to a real database', () => {
 describe('Public files', () => {
     const projectRoot = path.join(__dirname, '..');
 
-    it.each(['/', '/index.html', '/auth.html', '/share.html', '/account.html', '/app.js', '/auth.js', '/share.js', '/account.js', '/format-sql.js', '/styles.css'])(
+    it('shows the main page without /index.html in the address', async () => {
+        const res = await request(app).get('/index.html');
+        expect(res.statusCode).toBe(302);
+        expect(res.headers.location).toBe('/');
+
+        for (const file of fs.readdirSync(path.join(projectRoot, 'public')).filter((name) => /\.(js|html)$/.test(name))) {
+            expect([file, fs.readFileSync(path.join(projectRoot, 'public', file), 'utf8')]).toEqual([file, expect.not.stringContaining('index.html')]);
+        }
+    });
+
+    it.each(['/', '/auth.html', '/share.html', '/account.html', '/app.js', '/auth.js', '/share.js', '/account.js', '/format-sql.js', '/styles.css'])(
         'serves %s',
         async (url) => {
             expect((await request(app).get(url)).statusCode).toBe(200);
