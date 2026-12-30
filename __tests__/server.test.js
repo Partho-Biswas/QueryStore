@@ -40,6 +40,10 @@ describe('Public files', () => {
         }
     });
 
+    it('has no links on the main page that leave a # in the address', () => {
+        expect(fs.readFileSync(path.join(projectRoot, 'public', 'index.html'), 'utf8')).not.toContain('href="#"');
+    });
+
     it.each(['/', '/auth.html', '/share.html', '/account.html', '/app.js', '/auth.js', '/share.js', '/account.js', '/format-sql.js', '/styles.css'])(
         'serves %s',
         async (url) => {

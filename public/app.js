@@ -49,12 +49,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     let activeTagFilter = null;
     let folders = [];
 
-    // The open folder is part of the page address, so the browser's back button and refresh work as expected
-    const getOpenFolder = () => {
-        const id = window.location.hash.match(/^#folder=([0-9a-f]{24})$/)?.[1];
-        return folders.find(folder => folder._id === id) || null;
+    // The open folder is kept in the browser's history and not in the address. The address stays clean,
+    // and the back button and refresh still work.
+    const getOpenFolder = () => folders.find(folder => folder._id === history.state?.folderId) || null;
+    const goToFolder = (folderId) => {
+        if ((folderId || null) === (history.state?.folderId || null)) return;
+        history.pushState({ folderId: folderId || null }, '', window.location.pathname);
+        showOpenFolder();
     };
-    const goToFolder = (folderId) => { window.location.hash = folderId ? `folder=${folderId}` : ''; };
+    // The address used to be /#folder=... or /#, so clean up old bookmarks
+    const cleanAddress = () => {
+        if (!window.location.href.includes('#')) return;
+        const folderId = window.location.hash.match(/^#folder=([0-9a-f]{24})$/)?.[1] || null;
+        history.replaceState({ folderId }, '', window.location.pathname);
+    };
+    cleanAddress();
     const folderOf = (query) => folders.find(folder => folder._id === query.folder) || null;
 
     // --- Theme Toggle Logic ---
@@ -388,23 +397,43 @@ document.addEventListener('DOMContentLoaded', async () => {
         folderList.innerHTML = folders.map(folder => {
             const count = allQueries.filter(query => query.folder === folder._id).length;
             return `
-                <a class="folder-card" href="#folder=${folder._id}">
+                <button type="button" class="folder-card" data-folder-id="${folder._id}">
                     <i class="bi bi-folder-fill"></i>
                     <span>
                         <span class="fw-bold">${escapeHTML(folder.name)}</span><br>
                         ${count} ${count === 1 ? 'query' : 'queries'}
                     </span>
-                </a>
+                </button>
             `;
         }).join('');
     };
 
-    window.addEventListener('hashchange', () => {
+    const showOpenFolder = () => {
         activeTagFilter = null;
         searchBox.value = '';
         document.querySelectorAll('#tags-list .btn').forEach(b => b.classList.remove('active'));
         queryFolderSelect.value = getOpenFolder()?._id || '';
         showMatchingQueries();
+    };
+    window.addEventListener('popstate', () => { // the browser's back or forward button was used
+        cleanAddress();
+        showOpenFolder();
+    });
+
+    // The folders on the main page, and the folder labels on search results
+    document.addEventListener('click', (e) => {
+        const target = e.target.closest('[data-folder-id]');
+        if (target) goToFolder(target.dataset.folderId);
+    });
+
+    // Back to the main page without loading it again
+    document.querySelectorAll('.main-page-link').forEach(link => {
+        link.addEventListener('click', (e) => {
+            if (e.ctrlKey || e.metaKey || e.shiftKey) return; // opens a new tab or window
+            e.preventDefault();
+            goToFolder(null);
+            window.scrollTo(0, 0);
+        });
     });
 
     // Runs action when the form is sent. Closes the window if it worked, and otherwise shows why not.
@@ -621,7 +650,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const tagsHtml = (query.tags || []).map(tag => `<span class="badge bg-secondary me-1">${escapeHTML(tag)}</span>`).join('');
             const sharedHtml = hasWorkingLink(query) ? '<span class="badge bg-primary me-1"><i class="bi bi-link-45deg"></i> Shared</span>' : '';
             const folder = showFolderNames && folderOf(query);
-            const folderHtml = folder ? `<a class="badge bg-secondary text-decoration-none me-1" href="#folder=${folder._id}"><i class="bi bi-folder"></i> ${escapeHTML(folder.name)}</a>` : '';
+            const folderHtml = folder ? `<button type="button" class="badge bg-secondary border-0 me-1" data-folder-id="${folder._id}"><i class="bi bi-folder"></i> ${escapeHTML(folder.name)}</button>` : '';
             const pinClass = query.isPinned ? 'active text-warning' : 'text-muted';
 
             queryItem.innerHTML = `

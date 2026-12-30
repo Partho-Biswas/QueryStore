@@ -210,7 +210,7 @@ textarea::placeholder,
     color: var(--text-main);
     border: 1px solid var(--modal-line);
     border-radius: 0.5rem;
-    text-decoration: none;
+    text-align: left;
     overflow-wrap: anywhere;
 }
 .folder-card:hover,
