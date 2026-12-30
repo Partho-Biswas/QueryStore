@@ -6,7 +6,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const logOut = () => {
         localStorage.removeItem('token');
         localStorage.removeItem('username');
-        window.location.href = 'auth.html';
+        window.location.href = '/login';
     };
 
     if (!localStorage.getItem('token')) {

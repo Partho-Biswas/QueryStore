@@ -22,7 +22,19 @@ app.use((req, res, next) => {
     req.body ??= {}; // missing when a request has no JSON, and the routes below read from it
     next();
 });
-app.get('/index.html', (req, res) => res.redirect('/')); // the same page, for old bookmarks
+
+// Pages without .html in their address
+const page = (file) => (req, res) => res.sendFile(file, { root: path.join(__dirname, 'public') });
+app.get('/login', page('auth.html'));
+app.get('/account', page('account.html'));
+app.get('/share/:shareId', page('share.html'));
+
+// The addresses these pages had before, for old bookmarks and links that were already shared
+app.get('/index.html', (req, res) => res.redirect('/'));
+app.get('/auth.html', (req, res) => res.redirect('/login'));
+app.get('/account.html', (req, res) => res.redirect('/account'));
+app.get('/share.html', (req, res) => res.redirect(req.query.id ? `/share/${encodeURIComponent(req.query.id)}` : '/'));
+
 app.use(express.static(path.join(__dirname, 'public'))); // Only the website files; never the project root
 
 // --- MongoDB Connection ---

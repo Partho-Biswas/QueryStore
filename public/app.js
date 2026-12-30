@@ -40,7 +40,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const token = localStorage.getItem('token');
     if (!token) {
-        window.location.href = 'auth.html';
+        window.location.href = '/login';
         return;
     }
 
@@ -101,7 +101,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const handleLogout = () => {
         localStorage.removeItem('token');
         localStorage.removeItem('username');
-        window.location.href = 'auth.html';
+        window.location.href = '/login';
     };
 
     document.getElementById('logout-button').addEventListener('click', handleLogout);
@@ -249,7 +249,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!isShared) return;
 
         const { shareId, shareExpiresAt } = sharedQuery;
-        shareLinkInput.value = `${window.location.origin}/share.html?id=${shareId}`;
+        shareLinkInput.value = `${window.location.origin}/share/${shareId}`;
         document.getElementById('share-expiry').textContent = shareExpiresAt
             ? `It stops working on ${new Date(shareExpiresAt).toLocaleString()}.`
             : 'It works until you turn it off.';

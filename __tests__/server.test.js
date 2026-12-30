@@ -30,13 +30,23 @@ it('never connects to a real database', () => {
 describe('Public files', () => {
     const projectRoot = path.join(__dirname, '..');
 
-    it('shows the main page without /index.html in the address', async () => {
-        const res = await request(app).get('/index.html');
+    it.each([
+        ['/index.html', '/'],
+        ['/auth.html', '/login'],
+        ['/account.html', '/account'],
+        ['/share.html?id=0123456789abcdef01234567', '/share/0123456789abcdef01234567'],
+        ['/share.html', '/'],
+        ['/share.html?id=//evil.example/..', '/share/%2F%2Fevil.example%2F..'],
+        ['/share.html?id=a&id=b', '/share/a%2Cb'],
+    ])('sends the old address %s to %s', async (from, to) => {
+        const res = await request(app).get(from);
         expect(res.statusCode).toBe(302);
-        expect(res.headers.location).toBe('/');
+        expect(res.headers.location).toBe(to);
+    });
 
+    it('has no page that links to an address with .html', () => {
         for (const file of fs.readdirSync(path.join(projectRoot, 'public')).filter((name) => /\.(js|html)$/.test(name))) {
-            expect([file, fs.readFileSync(path.join(projectRoot, 'public', file), 'utf8')]).toEqual([file, expect.not.stringContaining('index.html')]);
+            expect([file, fs.readFileSync(path.join(projectRoot, 'public', file), 'utf8').match(/\w+\.html\b/g)]).toEqual([file, null]);
         }
     });
 
@@ -44,7 +54,7 @@ describe('Public files', () => {
         expect(fs.readFileSync(path.join(projectRoot, 'public', 'index.html'), 'utf8')).not.toContain('href="#"');
     });
 
-    it.each(['/', '/auth.html', '/share.html', '/account.html', '/app.js', '/auth.js', '/share.js', '/account.js', '/format-sql.js', '/styles.css'])(
+    it.each(['/', '/login', '/account', '/share/0123456789abcdef01234567', '/app.js', '/auth.js', '/share.js', '/account.js', '/format-sql.js', '/styles.css'])(
         'serves %s',
         async (url) => {
             expect((await request(app).get(url)).statusCode).toBe(200);
@@ -60,8 +70,9 @@ describe('Public files', () => {
         expect(files.length).toBeGreaterThan(2);
 
         for (const file of files) {
-            expect(file).not.toMatch(/^(https?:)?\/\//);
-            expect((await request(app).get(`/${file}`)).statusCode).toBe(200);
+            expect(file).toMatch(/^\/(?!\/)/); // from the top of this site, so it also works on /share/ID
+            if (file === '/') continue;
+            expect((await request(app).get(file)).statusCode).toBe(200);
         }
     });
 

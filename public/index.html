@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>QueryStore - Your SQL Query Manager</title>
     <link rel="icon" href="https://cdn-icons-png.flaticon.com/512/1265/1265531.png" type="image/png">
-    <link href="vendor/bootstrap/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="vendor/bootstrap-icons/bootstrap-icons.min.css">
-    <link rel="stylesheet" href="styles.css">
-    <link rel="stylesheet" href="vendor/highlight/atom-one-dark.min.css">
-    <script src="vendor/highlight/highlight.min.js"></script>
+    <link href="/vendor/bootstrap/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="/vendor/bootstrap-icons/bootstrap-icons.min.css">
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/vendor/highlight/atom-one-dark.min.css">
+    <script src="/vendor/highlight/highlight.min.js"></script>
 </head>
 <body>
     <nav class="navbar navbar-dark">
@@ -24,7 +24,7 @@
             <div class="d-flex align-items-center">
                 <!-- Desktop Navigation -->
                 <div class="d-none d-md-flex align-items-center">
-                    <a class="btn btn-sm btn-outline-light me-2" href="account.html">
+                    <a class="btn btn-sm btn-outline-light me-2" href="/account">
                         <i class="bi bi-person-circle"></i> Account
                     </a>
                     <button class="btn btn-sm btn-outline-light me-2" id="theme-toggle" title="Toggle Light/Dark Mode">
@@ -51,7 +51,7 @@
         </div>
         <div class="offcanvas-body d-flex flex-column">
             <div class="d-grid gap-2">
-                <a class="btn btn-sm btn-outline-primary d-flex align-items-center justify-content-center py-2" href="account.html" style="border-radius: 8px;">
+                <a class="btn btn-sm btn-outline-primary d-flex align-items-center justify-content-center py-2" href="/account" style="border-radius: 8px;">
                     <i class="bi bi-person-circle me-2"></i> Account
                 </a>
                 <button class="btn btn-sm btn-outline-primary d-flex align-items-center justify-content-center py-2" id="theme-toggle-mobile" style="border-radius: 8px;">
@@ -163,19 +163,19 @@
         <small class="text-muted opacity">© 2026 Partho Biswas. All rights reserved.</small>
     </div>
 
-    <script src="vendor/bootstrap/bootstrap.bundle.min.js"></script>
+    <script src="/vendor/bootstrap/bootstrap.bundle.min.js"></script>
     <script>
         const tokenCheck = localStorage.getItem('token');
         const usernameDisplay = localStorage.getItem('username');
         if (!tokenCheck) {
-            window.location.href = 'auth.html';
+            window.location.href = '/login';
         } else {
             document.getElementById('welcome-message').textContent = `Welcome, ${usernameDisplay}`;
         }
     </script>
-    <script src="vendor/sql-formatter/sql-formatter.min.js"></script>
-    <script src="format-sql.js"></script>
-    <script src="app.js"></script>
+    <script src="/vendor/sql-formatter/sql-formatter.min.js"></script>
+    <script src="/format-sql.js"></script>
+    <script src="/app.js"></script>
 
     <!-- Edit Query Modal -->
     <div class="modal fade" id="edit-query-modal" tabindex="-1" aria-labelledby="editQueryModalLabel" aria-hidden="true">

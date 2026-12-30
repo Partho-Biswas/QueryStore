@@ -27,8 +27,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     const fetchSharedQuery = async () => {
-        const params = new URLSearchParams(window.location.search);
-        const shareId = params.get('id');
+        const shareId = window.location.pathname.split('/')[2]; // /share/ID
 
         if (!shareId) {
             queryContainer.innerHTML = '<p class="text-center text-danger">No share ID provided.</p>';
