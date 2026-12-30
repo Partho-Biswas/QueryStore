@@ -4,10 +4,11 @@ const request = require('supertest');
 jest.spyOn(console, 'log').mockImplementation(() => {}); // hide the server's startup messages
 const { app, mongoose, server } = require('../server');
 const { clearRateLimits } = require('../rateLimits');
+const { addUser } = require('../test-support/users');
 
-// Signs up and logs in, then returns functions that send requests as that user
+// Adds a user and logs in, then returns functions that send requests as that user
 const createUser = async (username) => {
-    await request(app).post('/signup').send({ username, email: `${username}@example.com`, password: 'a-password' });
+    await addUser({ username, email: `${username}@example.com`, password: 'a-password' });
     const { token } = (await request(app).post('/login').send({ identifier: username, password: 'a-password' })).body;
     const send = (method, url, body) => request(app)[method](url).set('Authorization', `Bearer ${token}`).send(body);
     return {
@@ -16,7 +17,10 @@ const createUser = async (username) => {
         add: (body) => send('post', '/api/queries', body),
         edit: (id, body) => send('put', `/api/queries/${id}`, body),
         pin: (id) => send('patch', `/api/queries/${id}/pin`),
-        share: (id) => send('post', `/api/queries/${id}/share`),
+        share: (id, expiresInDays) => send('post', `/api/queries/${id}/share`, { expiresInDays }),
+        stopSharing: (id) => send('delete', `/api/queries/${id}/share`),
+        versions: async (id) => (await send('get', `/api/queries/${id}/versions`)).body,
+        restoreVersion: (id, versionId) => send('post', `/api/queries/${id}/versions/${versionId}/restore`),
         remove: (id) => send('delete', `/api/queries/${id}`),
         trash: async () => (await send('get', '/api/trash')).body,
         restore: (id) => send('post', `/api/trash/${id}/restore`),
@@ -126,6 +130,9 @@ describe('Privacy between users', () => {
         ['put', `/api/queries/${unknownId}`],
         ['patch', `/api/queries/${unknownId}/pin`],
         ['post', `/api/queries/${unknownId}/share`],
+        ['delete', `/api/queries/${unknownId}/share`],
+        ['get', `/api/queries/${unknownId}/versions`],
+        ['post', `/api/queries/${unknownId}/versions/${unknownId}/restore`],
         ['delete', `/api/queries/${unknownId}`],
         ['get', '/api/trash'],
         ['post', `/api/trash/${unknownId}/restore`],
@@ -133,6 +140,99 @@ describe('Privacy between users', () => {
         ['delete', '/api/trash'],
     ])('needs a login for %s %s', async (method, url) => {
         expect((await request(app)[method](url).send(example)).statusCode).toBe(401);
+    });
+});
+
+describe('Earlier versions', () => {
+    const saved = (query) => ({ title: query.title, text: query.text, tags: query.tags });
+
+    it('keeps what a query was before each edit, latest first', async () => {
+        const { _id, createdAt } = (await ann.add(example)).body;
+        expect(await ann.versions(_id)).toEqual([]);
+
+        const second = (await ann.edit(_id, { title: 'Second', text: 'SELECT 2', tags: ['two'] })).body;
+        await ann.edit(_id, { title: 'Third', text: 'SELECT 3' });
+        const versions = await ann.versions(_id);
+        expect(versions.map(saved)).toEqual([{ title: 'Second', text: 'SELECT 2', tags: ['two'] }, example]);
+        expect(versions.map((version) => version.savedAt)).toEqual([second.editedAt, createdAt]);
+    });
+
+    it('keeps nothing when nothing changed, or when a query is pinned or shared', async () => {
+        const { _id } = (await ann.add(example)).body;
+        expect((await ann.edit(_id, example)).statusCode).toBe(200);
+        await ann.pin(_id);
+        await ann.share(_id);
+        expect(await ann.versions(_id)).toEqual([]);
+    });
+
+    it('goes back to an earlier version, and keeps the current one', async () => {
+        const { _id } = (await ann.add(example)).body;
+        await ann.pin(_id);
+        await ann.edit(_id, { title: 'Mistake', text: 'oops' });
+        const [version] = await ann.versions(_id);
+
+        const res = await ann.restoreVersion(_id, version._id);
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toMatchObject({ _id, ...example, isPinned: true });
+        expect((await ann.versions(_id)).map((item) => item.title)).toEqual(['Mistake', example.title]);
+    });
+
+    it('keeps the last 20', async () => {
+        const { _id } = (await ann.add(example)).body;
+        for (let i = 1; i <= 22; i++) await ann.edit(_id, { title: `Edit ${i}`, text: 'x' });
+        const versions = await ann.versions(_id);
+        expect(versions).toHaveLength(20);
+        expect(versions[0].title).toBe('Edit 21');
+        expect(versions[19].title).toBe('Edit 2');
+    });
+
+    it('loses nothing when two edits happen at the same moment', async () => {
+        const { _id } = (await ann.add(example)).body;
+
+        // Lets edit B happen completely between the moment edit A reads the query and the moment it saves
+        const { prototype } = mongoose.model('Query');
+        const realSave = prototype.save;
+        const save = jest.spyOn(prototype, 'save').mockImplementationOnce(async function () {
+            expect((await ann.edit(_id, { title: 'B', text: 'x' })).statusCode).toBe(200);
+            return realSave.call(this);
+        });
+        try {
+            expect((await ann.edit(_id, { title: 'A', text: 'x' })).statusCode).toBe(200);
+        } finally {
+            save.mockRestore();
+        }
+
+        expect((await ann.list())[0].title).toBe('A');
+        expect((await ann.versions(_id)).map((version) => version.title)).toEqual(['B', example.title]);
+    });
+
+    it('are not sent along with the query, or shown to anyone with its link', async () => {
+        const { _id } = (await ann.add(example)).body;
+        const edited = (await ann.edit(_id, { title: 'New', text: 'SELECT 2' })).body;
+        const { shareId } = (await ann.share(_id)).body;
+        for (const body of [edited, (await ann.list())[0], (await ann.pin(_id)).body, (await openShared(shareId)).body]) {
+            expect(JSON.stringify(body)).not.toContain(example.title);
+        }
+        // Left out by the database too, so that a long list stays fast
+        expect(mongoose.model('Query').schema.path('versions').options.select).toBe(false);
+    });
+
+    it('are hidden from other users', async () => {
+        const { _id } = (await ann.add(example)).body;
+        await ann.edit(_id, { title: 'New', text: 'SELECT 2' });
+        const [version] = await ann.versions(_id);
+        expect(await bob.versions(_id)).toEqual({ message: expect.any(String) });
+        expect((await bob.restoreVersion(_id, version._id)).statusCode).toBe(404);
+        expect((await ann.list())[0].title).toBe('New');
+    });
+
+    it('come back when the query is restored from the trash', async () => {
+        const { _id } = (await ann.add(example)).body;
+        await ann.edit(_id, { title: 'New', text: 'SELECT 2' });
+        await ann.remove(_id);
+        expect(await ann.versions(_id)).toEqual({ message: expect.any(String) });
+        await ann.restore(_id);
+        expect(await ann.versions(_id)).toHaveLength(1);
     });
 });
 
@@ -268,6 +368,58 @@ describe('Sharing', () => {
         await ann.edit(_id, { title: 'Edited', text: 'SELECT 2' });
         expect((await ann.share(_id)).body.shareId).toBe(shareId);
         expect((await openShared(shareId)).body.title).toBe('Edited');
+    });
+
+    it.each([1, 7, 30])('can make a link that works for %i days', async (days) => {
+        const { _id } = (await ann.add(example)).body;
+        const { shareId, shareExpiresAt } = (await ann.share(_id, days)).body;
+        expect(Math.abs(new Date(shareExpiresAt) - Date.now() - days * 24 * 60 * 60 * 1000)).toBeLessThan(5000);
+        expect((await openShared(shareId)).statusCode).toBe(200);
+
+        await mongoose.model('Query').updateOne({ _id }, { shareExpiresAt: new Date(Date.now() - 1) });
+        expect((await openShared(shareId)).statusCode).toBe(404);
+
+        const again = (await ann.share(_id, null)).body;
+        expect(again.shareId).not.toBe(shareId);
+        expect(again.shareExpiresAt).toBeNull();
+        expect((await openShared(shareId)).statusCode).toBe(404);
+        expect((await openShared(again.shareId)).statusCode).toBe(200);
+    });
+
+    it('can change how long a link works, and keeps the link', async () => {
+        const { _id } = (await ann.add(example)).body;
+        const { shareId } = (await ann.share(_id, null)).body;
+        const shorter = (await ann.share(_id, 1)).body;
+        expect(shorter).toEqual({ shareId, shareExpiresAt: expect.any(String) });
+        expect((await ann.share(_id)).body).toEqual(shorter); // no time given, so nothing changes
+        expect((await ann.share(_id, null)).body).toEqual({ shareId, shareExpiresAt: null });
+    });
+
+    it('turns a link off for good, and makes a new one when shared again', async () => {
+        const { _id } = (await ann.add(example)).body;
+        const { shareId } = (await ann.share(_id, 7)).body;
+        expect((await bob.stopSharing(_id)).statusCode).toBe(404);
+        expect((await openShared(shareId)).statusCode).toBe(200);
+
+        expect((await ann.stopSharing(_id)).statusCode).toBe(200);
+        expect((await openShared(shareId)).statusCode).toBe(404);
+        const [query] = await ann.list();
+        expect(query).toMatchObject({ ...example, isPublic: false });
+        expect(query).not.toHaveProperty('shareId');
+
+        const again = (await ann.share(_id)).body;
+        expect(again.shareId).not.toBe(shareId);
+        expect(again.shareExpiresAt).toBeNull();
+        expect((await openShared(shareId)).statusCode).toBe(404);
+    });
+
+    it('lets several queries be not shared', async () => {
+        for (const title of ['one', 'two']) {
+            const { _id } = (await ann.add({ ...example, title })).body;
+            await ann.share(_id);
+            expect((await ann.stopSharing(_id)).statusCode).toBe(200);
+        }
+        expect(await ann.list()).toHaveLength(2);
     });
 
     it('gives nothing for unknown links, unshared queries, or deleted queries', async () => {

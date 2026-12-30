@@ -22,6 +22,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const shareModal = new bootstrap.Modal(document.getElementById('share-link-modal'));
     const shareLinkInput = document.getElementById('share-link-input');
     const copyShareLinkButton = document.getElementById('copy-share-link-button');
+    const shareChangeDays = document.getElementById('share-change-days');
+
+    // History Modal Elements
+    const historyModal = new bootstrap.Modal(document.getElementById('history-modal'));
+    const historyList = document.getElementById('history-list');
 
     // Trash Modal Elements
     const trashModal = new bootstrap.Modal(document.getElementById('trash-modal'));
@@ -116,7 +121,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             if (!response.ok) throw new Error('Failed to fetch queries.');
             allQueries = await response.json();
-            renderQueries(allQueries);
+            showMatchingQueries();
         } catch (error) {
             console.error(error.message);
             queryList.innerHTML = '<p class="text-center text-danger">Error loading queries.</p>';
@@ -128,6 +133,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const response = await fetch(`${API_URL}/tags`, { headers: authHeaders });
             if (!response.ok) throw new Error('Failed to fetch tags.');
             const tags = await response.json();
+            if (activeTagFilter && !tags.includes(activeTagFilter)) {
+                activeTagFilter = null; // no query uses this tag anymore, so it has no button to turn it off
+                showMatchingQueries();
+            }
             renderTags(tags);
         } catch (error) {
             console.error(error.message);
@@ -143,6 +152,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             });
             if (!response.ok) throw new Error('Failed to save query.');
             addQueryForm.reset();
+            // Show everything, so the new query is never hidden by a filter or search
+            activeTagFilter = null;
+            searchBox.value = '';
             fetchAllData();
         } catch (error) {
             console.error(error.message);
@@ -151,8 +163,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     const deleteQuery = async (queryId) => {
-        const isShared = allQueries.find(q => q._id === queryId)?.isPublic;
-        const sharedNote = isShared ? ' Its shared link will stop working until you restore it.' : '';
+        const query = allQueries.find(q => q._id === queryId);
+        const sharedNote = query && hasWorkingLink(query) ? ' Its shared link will stop working until you restore it.' : '';
         if (!confirm(`Move this query to the trash? You can restore it for 30 days.${sharedNote}`)) return;
         try {
             const response = await fetch(`${API_URL}/queries/${queryId}`, { 
@@ -197,20 +209,114 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     };
 
-    const shareQuery = async (queryId) => {
+    // --- Sharing ---
+
+    let sharedQuery = null; // the query in the share window
+
+    const hasWorkingLink = (query) =>
+        Boolean(query.isPublic && query.shareId && (!query.shareExpiresAt || new Date(query.shareExpiresAt) > new Date()));
+
+    // "7" -> 7, "forever" -> null
+    const daysFrom = (select) => (select.value === 'forever' ? null : Number(select.value));
+
+    const renderShare = () => {
+        const isShared = hasWorkingLink(sharedQuery);
+        document.getElementById('share-create').classList.toggle('d-none', isShared);
+        document.getElementById('share-manage').classList.toggle('d-none', !isShared);
+        shareChangeDays.value = '';
+        if (!isShared) return;
+
+        const { shareId, shareExpiresAt } = sharedQuery;
+        shareLinkInput.value = `${window.location.origin}/share.html?id=${shareId}`;
+        document.getElementById('share-expiry').textContent = shareExpiresAt
+            ? `It stops working on ${new Date(shareExpiresAt).toLocaleString()}.`
+            : 'It works until you turn it off.';
+    };
+
+    // Creates or changes the link, or turns it off, then shows the result in the window and the list
+    const changeShare = async (method, body, getChanges, failureMessage) => {
+        const query = sharedQuery;
         try {
-            const response = await fetch(`${API_URL}/queries/${queryId}/share`, {
+            const response = await fetch(`${API_URL}/queries/${query._id}/share`, {
+                method,
+                headers: authHeaders,
+                body: body && JSON.stringify(body),
+            });
+            if (!response.ok) throw new Error(failureMessage);
+            Object.assign(query, getChanges(await response.json()));
+            showMatchingQueries();
+        } catch (error) {
+            console.error(error.message);
+            alert(failureMessage);
+        }
+        renderShare();
+    };
+
+    const saveShare = (expiresInDays) => changeShare('POST', { expiresInDays },
+        ({ shareId, shareExpiresAt }) => ({ isPublic: true, shareId, shareExpiresAt }), 'Failed to save the link.');
+
+    const stopSharing = () => changeShare('DELETE', undefined,
+        () => ({ isPublic: false, shareId: undefined, shareExpiresAt: undefined }), 'Failed to turn off the link.');
+
+    // --- History ---
+
+    let historyQueryId = null; // the query in the history window
+
+    const fetchHistory = async () => {
+        const queryId = historyQueryId;
+        try {
+            const response = await fetch(`${API_URL}/queries/${queryId}/versions`, { headers: authHeaders });
+            if (response.status === 401) {
+                handleLogout();
+                return;
+            }
+            if (!response.ok) throw new Error('Failed to fetch earlier versions.');
+            const versions = await response.json();
+            if (queryId === historyQueryId) renderHistory(versions); // not if another query was opened meanwhile
+        } catch (error) {
+            console.error(error.message);
+            historyList.innerHTML = '<p class="text-center text-danger">Error loading earlier versions.</p>';
+        }
+    };
+
+    const renderHistory = (versions) => {
+        if (versions.length === 0) {
+            historyList.innerHTML = '<p class="text-center my-4">No earlier versions. They appear here after you edit this query.</p>';
+            return;
+        }
+
+        historyList.innerHTML = versions.map(version => `
+            <div class="saved-item" data-id="${version._id}">
+                <div class="d-flex flex-column flex-sm-row justify-content-between gap-2">
+                    <div>
+                        <h6 class="mb-1">${escapeHTML(version.title)}</h6>
+                        <small>Saved ${new Date(version.savedAt).toLocaleString()}</small>
+                    </div>
+                    <div class="text-nowrap">
+                        <button type="button" class="btn btn-sm btn-outline-primary restore-version-btn">
+                            <i class="bi bi-arrow-counterclockwise"></i> Restore
+                        </button>
+                    </div>
+                </div>
+                <div class="mt-1">${version.tags.map(tag => `<span class="badge bg-secondary me-1">${escapeHTML(tag)}</span>`).join('')}</div>
+                <pre class="mt-2 mb-0">${escapeHTML(version.text)}</pre>
+            </div>
+        `).join('');
+    };
+
+    const restoreVersion = async (versionId) => {
+        try {
+            const response = await fetch(`${API_URL}/queries/${historyQueryId}/versions/${versionId}/restore`, {
                 method: 'POST',
                 headers: authHeaders,
             });
-            if (!response.ok) throw new Error('Failed to generate share link.');
-            const { shareId } = await response.json();
-            const shareLink = `${window.location.origin}/share.html?id=${shareId}`;
-            shareLinkInput.value = shareLink;
-            shareModal.show();
+            if (!response.ok) throw new Error('Failed to restore version.');
+            historyModal.hide();
+            fetchAllData();
         } catch (error) {
             console.error(error.message);
-            alert('Failed to generate share link.');
+            alert('Failed to restore that version.');
+            fetchHistory();
         }
     };
 
@@ -254,7 +360,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         trashList.innerHTML = queries.map(query => {
             const days = Math.max(1, Math.ceil((new Date(query.removedAt) - Date.now()) / (24 * 60 * 60 * 1000)));
             return `
-                <div class="trash-item" data-id="${query._id}">
+                <div class="saved-item" data-id="${query._id}">
                     <div class="d-flex flex-column flex-sm-row justify-content-between gap-2">
                         <div>
                             <h6 class="mb-1">${escapeHTML(query.title)}</h6>
@@ -275,10 +381,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // --- Rendering ---
 
+    // The only way the list is drawn, so it always agrees with the chosen tag and the search box
+    const showMatchingQueries = () => {
+        const searchTerm = searchBox.value.toLowerCase();
+        renderQueries(allQueries.filter(q =>
+            (!activeTagFilter || (q.tags || []).includes(activeTagFilter)) &&
+            (q.title.toLowerCase().includes(searchTerm) || q.text.toLowerCase().includes(searchTerm))
+        ));
+    };
+
     const renderQueries = (queries) => {
         queryList.innerHTML = '';
         if (queries.length === 0) {
-            queryList.innerHTML = '<p class="text-center text-muted">No queries saved yet.</p>';
+            const message = allQueries.length === 0 ? 'No queries saved yet.' : 'No queries match.';
+            queryList.innerHTML = `<p class="text-center text-muted">${message}</p>`;
             return;
         }
 
@@ -288,6 +404,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             queryItem.dataset.id = query._id;
             
             const tagsHtml = (query.tags || []).map(tag => `<span class="badge bg-secondary me-1">${escapeHTML(tag)}</span>`).join('');
+            const sharedHtml = hasWorkingLink(query) ? '<span class="badge bg-primary me-1"><i class="bi bi-link-45deg"></i> Shared</span>' : '';
             const pinClass = query.isPinned ? 'active text-warning' : 'text-muted';
 
             queryItem.innerHTML = `
@@ -305,13 +422,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                         <small>${new Date(query.createdAt).toLocaleString()}</small>
                     </div>
                 </div>
-                <div class="mb-2">${tagsHtml}</div>
+                <div class="mb-2">${sharedHtml}${tagsHtml}</div>
                 <div class="query-content mt-2">
                     <pre><code class="sql">${escapeHTML(query.text)}</code></pre>
                 </div>
                 <div class="query-actions text-end mt-2">
                     <button class="btn btn-sm btn-outline-info share-btn">
                         <i class="bi bi-share"></i> Share
+                    </button>
+                    <button class="btn btn-sm btn-outline-secondary history-btn">
+                        <i class="bi bi-clock-history"></i> History
                     </button>
                     <button class="btn btn-sm btn-outline-primary edit-btn">
                         <i class="bi bi-pencil-square"></i> Edit
@@ -343,6 +463,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         tags.forEach(tag => {
             const tagButton = document.createElement('button');
             tagButton.className = 'btn btn-sm btn-outline-primary me-1';
+            tagButton.classList.toggle('active', tag === activeTagFilter);
             tagButton.textContent = tag;
             tagButton.dataset.tag = tag;
             tagsList.appendChild(tagButton);
@@ -390,8 +511,54 @@ document.addEventListener('DOMContentLoaded', async () => {
                 editModal.show();
             }
         } else if (target.classList.contains('share-btn')) {
-            shareQuery(queryId);
+            sharedQuery = allQueries.find(q => q._id === queryId);
+            document.getElementById('share-days').value = 'forever';
+            renderShare();
+            shareModal.show();
+        } else if (target.classList.contains('history-btn')) {
+            historyQueryId = queryId;
+            historyList.innerHTML = '';
+            historyModal.show();
+            fetchHistory();
         }
+    });
+
+    document.getElementById('create-link-button').addEventListener('click', () => {
+        saveShare(daysFrom(document.getElementById('share-days')));
+    });
+
+    shareChangeDays.addEventListener('change', () => saveShare(daysFrom(shareChangeDays)));
+
+    document.getElementById('stop-sharing-button').addEventListener('click', () => {
+        if (!confirm('Turn off this link? It will stop working for everyone who has it. Sharing again makes a new link.')) return;
+        stopSharing();
+    });
+
+    historyList.addEventListener('click', (e) => {
+        const target = e.target.closest('.restore-version-btn');
+        if (!target) return;
+        target.disabled = true;
+        restoreVersion(target.closest('.saved-item').dataset.id);
+    });
+
+    document.querySelectorAll('.format-sql-btn').forEach(button => {
+        button.addEventListener('click', () => {
+            const textInput = document.getElementById(button.dataset.format);
+            const message = button.nextElementSibling;
+            message.textContent = '';
+            if (!textInput.value.trim()) return;
+
+            const formatted = formatSql(textInput.value);
+            if (formatted === null) {
+                message.textContent = 'This could not be formatted. Is it complete SQL?';
+                textInput.addEventListener('input', () => { message.textContent = ''; }, { once: true });
+                return;
+            }
+            // Typed in like a person would, because setting the value directly breaks undo (Ctrl+Z)
+            textInput.focus();
+            textInput.select();
+            if (!document.execCommand('insertText', false, formatted)) textInput.value = formatted;
+        });
     });
 
     saveQueryButton.addEventListener('click', () => {
@@ -426,6 +593,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     
     document.getElementById('edit-query-modal').addEventListener('hidden.bs.modal', () => {
+        document.querySelector('#edit-query-modal .format-sql-message').textContent = '';
         saveQueryButton.dataset.confirming = 'false';
         saveQueryButton.textContent = 'Save Changes';
         saveQueryButton.classList.replace('btn-warning', 'btn-primary');
@@ -441,7 +609,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     trashList.addEventListener('click', async (e) => {
         const target = e.target.closest('button');
         if (!target) return;
-        const { id } = target.closest('.trash-item').dataset;
+        const { id } = target.closest('.saved-item').dataset;
 
         if (target.classList.contains('restore-btn')) {
             target.disabled = true;
@@ -472,30 +640,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         const target = e.target;
         if (target.id === 'clear-tag-filter') {
             activeTagFilter = null;
-            renderQueries(allQueries);
+            showMatchingQueries();
             document.querySelectorAll('#tags-list .btn').forEach(b => b.classList.remove('active'));
         } else if (target.dataset.tag) {
             activeTagFilter = target.dataset.tag;
-            const filteredQueries = allQueries.filter(q => (q.tags || []).includes(activeTagFilter));
-            renderQueries(filteredQueries);
-            
+            showMatchingQueries();
+
             document.querySelectorAll('#tags-list .btn').forEach(b => b.classList.remove('active'));
             target.classList.add('active');
         }
     });
 
-    searchBox.addEventListener('input', () => {
-        const searchTerm = searchBox.value.toLowerCase();
-        let queriesToSearch = activeTagFilter 
-            ? allQueries.filter(q => (q.tags || []).includes(activeTagFilter))
-            : allQueries;
-        
-        const filteredQueries = queriesToSearch.filter(q =>
-            q.title.toLowerCase().includes(searchTerm) ||
-            q.text.toLowerCase().includes(searchTerm)
-        );
-        renderQueries(filteredQueries);
-    });
+    searchBox.addEventListener('input', showMatchingQueries);
 
     // --- Initial Load ---
     fetchAllData();

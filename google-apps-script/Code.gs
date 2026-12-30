@@ -1,7 +1,7 @@
 /**
- * QueryStore password reset mailer (Google Apps Script web app).
+ * QueryStore mailer for one-time codes (Google Apps Script web app).
  *
- * The QueryStore server POSTs { secret, to, code } here and this script emails the code
+ * The QueryStore server POSTs { secret, purpose, to, code } here and this script emails the code
  * from the Google account that owns it. The wording is fixed on purpose: even if the
  * secret leaked, nobody could use this script to send their own text.
  *
@@ -12,6 +12,24 @@
  *
  * After changing this code, publish it with Deploy > Manage deployments > Edit > New version.
  */
+
+const EMAILS = {
+  'password-reset': {
+    subject: 'Your QueryStore password reset code',
+    intro: 'Your QueryStore password reset code is ',
+    ignore: 'If you did not ask for this, ignore this email. Your password has not changed.'
+  },
+  'signup': {
+    subject: 'Confirm your email for QueryStore',
+    intro: 'Welcome to QueryStore! Your code to finish signing up is ',
+    ignore: 'If you did not sign up, ignore this email. No account will be created.'
+  },
+  'email-change': {
+    subject: 'Confirm your new email for QueryStore',
+    intro: 'Your code to use this email address for your QueryStore account is ',
+    ignore: 'If you did not ask for this, ignore this email. Nothing will change.'
+  }
+};
 
 function setup() {
   const properties = PropertiesService.getScriptProperties();
@@ -34,13 +52,18 @@ function doPost(e) {
       return reply({ ok: false, error: 'invalid request' });
     }
 
+    // Servers from before there were several kinds of email send no purpose
+    const email = EMAILS[request.purpose || 'password-reset'];
+    if (!email) {
+      return reply({ ok: false, error: 'unknown purpose' });
+    }
+
     MailApp.sendEmail({
       to: request.to,
       name: 'QueryStore',
-      subject: 'Your QueryStore password reset code',
-      body: 'Your QueryStore password reset code is ' + request.code + '\n\n' +
-        'It expires in 10 minutes and works once.\n' +
-        'If you did not ask for this, ignore this email. Your password has not changed.'
+      subject: email.subject,
+      body: email.intro + request.code + '\n\n' +
+        'It expires in 10 minutes and works once.\n' + email.ignore
     });
     return reply({ ok: true });
   } catch (error) {

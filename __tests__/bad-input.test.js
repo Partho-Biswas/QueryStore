@@ -6,6 +6,7 @@ const request = require('supertest');
 jest.spyOn(console, 'log').mockImplementation(() => {}); // hide the server's startup messages
 const { app, mongoose, server } = require('../server');
 const { clearRateLimits } = require('../rateLimits');
+const { addUser } = require('../test-support/users');
 
 const User = mongoose.model('User');
 const ann = { username: 'ann', email: 'ann@example.com', password: 'a-password' };
@@ -21,7 +22,7 @@ let asAnn;
 beforeEach(async () => {
     clearDatabase();
     clearRateLimits();
-    await post('/signup', ann);
+    await addUser(ann);
     token = (await post('/login', { identifier: 'ann', password: ann.password })).body.token;
     asAnn = (method, url, body) => request(app)[method](url).set('Authorization', `Bearer ${token}`).send(body);
 });
@@ -55,16 +56,39 @@ describe('Login, signup, and password reset', () => {
         expect(await User.findOne({ username: 'new' })).toBeNull();
     });
 
+    it('refuses codes that are anything but text', async () => {
+        for (const field of ['confirmationId', 'code']) {
+            const good = { confirmationId: 'a'.repeat(32), code: '000000' };
+            for (const url of ['/api/signup/confirm', '/api/account/email/confirm']) {
+                expect(await codesFor(notText, (value) => asAnn('post', url, { ...good, [field]: value }))).toEqual([400]);
+            }
+        }
+    });
+
+    it('refuses account changes with anything but text', async () => {
+        const passwords = notText.filter((value) => value !== '   ');
+        for (const url of ['/api/account/password', '/api/account/email', '/api/account/delete']) {
+            const good = { newPassword: 'hacked', email: 'new@example.com' };
+            expect(await codesFor(passwords, (currentPassword) => asAnn('post', url, { ...good, currentPassword }))).toEqual([400]);
+        }
+        const currentPassword = ann.password;
+        expect(await codesFor(notText, (newPassword) => asAnn('post', '/api/account/password', { currentPassword, newPassword }))).toEqual([400]);
+        expect(await codesFor(notText, (email) => asAnn('post', '/api/account/email', { currentPassword, email }))).toEqual([400]);
+        expect((await post('/login', { identifier: 'ann', password: ann.password })).statusCode).toBe(200);
+    });
+
     it('refuses password resets with anything but text', async () => {
         for (const field of ['email', 'code', 'newPassword']) {
             const good = { email: ann.email, code: '000000', newPassword: 'hacked' };
             expect(await codesFor(notText, (value) => post('/api/reset-password', { ...good, [field]: value }))).toEqual([400]);
+            if (field === 'newPassword') continue; // not sent when only checking the code
+            expect(await codesFor(notText, (value) => post('/api/reset-password/check', { ...good, [field]: value }))).toEqual([400]);
         }
         expect((await post('/login', { identifier: 'ann', password: ann.password })).statusCode).toBe(200);
     });
 
     it('answers requests with no content or broken JSON clearly', async () => {
-        for (const url of ['/login', '/signup', '/api/forgot-password', '/api/reset-password']) {
+        for (const url of ['/login', '/signup', '/api/signup/confirm', '/api/forgot-password', '/api/reset-password', '/api/reset-password/check']) {
             expect((await request(app).post(url)).statusCode).toBe(400);
             const broken = await request(app).post(url).set('Content-Type', 'application/json').send('{"broken');
             expect(broken.statusCode).toBe(400);
@@ -82,6 +106,10 @@ describe('Queries', () => {
         expect(await codesFor(ids, (id) => asAnn('delete', `/api/queries/${id}`))).toEqual([404]);
         expect(await codesFor(ids, (id) => asAnn('patch', `/api/queries/${id}/pin`))).toEqual([404]);
         expect(await codesFor(ids, (id) => asAnn('post', `/api/queries/${id}/share`))).toEqual([404]);
+        expect(await codesFor(ids, (id) => asAnn('delete', `/api/queries/${id}/share`))).toEqual([404]);
+        expect(await codesFor(ids, (id) => asAnn('get', `/api/queries/${id}/versions`))).toEqual([404]);
+        const { _id } = (await asAnn('post', '/api/queries', good)).body;
+        expect(await codesFor(ids, (id) => asAnn('post', `/api/queries/${_id}/versions/${id}/restore`))).toEqual([404]);
         expect(await codesFor(ids, (id) => request(app).get(`/api/public/queries/${id}`))).toEqual([404]);
     });
 
@@ -97,6 +125,13 @@ describe('Queries', () => {
         const saved = (await asAnn('get', '/api/queries')).body;
         expect(saved).toHaveLength(1);
         expect(saved[0]).toMatchObject(good);
+    });
+
+    it('answers 400 for a link that should work for an unknown time, and shares nothing', async () => {
+        const { _id } = (await asAnn('post', '/api/queries', good)).body;
+        const badDays = [0, -1, 2, 1.5, 1e9, '7', '', true, false, [7], { $gt: 0 }];
+        expect(await codesFor(badDays, (expiresInDays) => asAnn('post', `/api/queries/${_id}/share`, { expiresInDays }))).toEqual([400]);
+        expect((await asAnn('get', '/api/queries')).body[0].isPublic).toBe(false);
     });
 
     it('says when a query is too large', async () => {
@@ -115,16 +150,6 @@ describe('Queries', () => {
 });
 
 describe('Unique accounts', () => {
-    it.each([
-        ['email', { username: 'other' }, 'Email already exists.'],
-        ['username', { email: 'other@example.com' }, 'Username already exists.'],
-    ])('lets only one of two simultaneous signups have the same %s', async (_, difference, message) => {
-        clearDatabase();
-        const results = await Promise.all([post('/signup', ann), post('/signup', { ...ann, ...difference })]);
-        expect(results.map((res) => res.statusCode).sort()).toEqual([201, 409]);
-        expect(results.find((res) => res.statusCode === 409).body.message).toBe(message);
-    });
-
     it('allows several old accounts without an email', async () => {
         await User.collection.insertOne({ _id: new mongoose.Types.ObjectId(), username: 'old1', passwordHash: 'x' });
         await User.collection.insertOne({ _id: new mongoose.Types.ObjectId(), username: 'old2', passwordHash: 'x' });

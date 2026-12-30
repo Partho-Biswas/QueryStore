@@ -76,11 +76,47 @@ const forgetFailedLogins = (req, user) => {
     }
 };
 
+// Someone at an unlocked computer, or with a stolen login, guessing the password on the account page
+const currentPasswordLimit = createLimit({
+    name: 'current-password',
+    windowMs: 15 * MINUTE,
+    limit: 10,
+    key: (req) => String(req.user.id),
+    message: (wait) => `Too many wrong passwords. Try again in ${wait}.`,
+    skipSuccessfulRequests: true,
+    requestWasSuccessful: (req, res) => res.statusCode !== 403,
+});
+
 // --- Signup and password reset: every request counts ---
 const tooManyAttempts = (wait) => `Too many attempts. Try again in ${wait}.`;
 
+// --- Emails to addresses that are not confirmed yet: only requests that sent one count ---
+const newAddressLimits = [
+    // Nobody can fill someone else's inbox with codes
+    createLimit({
+        name: 'new-address',
+        windowMs: HOUR,
+        limit: 5,
+        key: (req) => accountKey(req.body?.email),
+        message: (wait) => `Too many codes were sent to that email. Try again in ${wait}.`,
+        skipFailedRequests: true,
+    }),
+    // A free Gmail account can send about 100 emails a day. This keeps some of them for password resets.
+    createLimit({
+        name: 'new-address-total',
+        windowMs: 24 * HOUR,
+        limit: 60,
+        key: () => 'everyone',
+        message: () => 'We cannot send more confirmation emails today. Please try again tomorrow.',
+        skipFailedRequests: true,
+    }),
+];
+
 module.exports = {
     loginLimits: [loginByVisitor, loginByVisitorAndAccount, loginByAccount],
+    currentPasswordLimit,
+    newAddressLimits,
+    confirmCodeLimit: createLimit({ name: 'confirm-code', windowMs: 15 * MINUTE, limit: 20, message: tooManyAttempts }),
     signupLimit: createLimit({ name: 'signup', windowMs: HOUR, limit: 20, message: tooManyAttempts }),
     forgotPasswordLimit: createLimit({ name: 'forgot-password', windowMs: HOUR, limit: 10, message: tooManyAttempts }),
     resetPasswordLimit: createLimit({ name: 'reset-password', windowMs: 15 * MINUTE, limit: 20, message: tooManyAttempts }),

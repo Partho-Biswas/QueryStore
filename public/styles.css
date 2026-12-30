@@ -151,6 +151,13 @@ textarea::placeholder,
     background-color: var(--input-bg);
     color: var(--text-main);
 }
+.form-select {
+    --bs-form-select-bg-img: none; /* the arrow is dark, so it cannot be seen on the dark theme */
+    appearance: auto;
+    background-color: var(--input-bg);
+    color: var(--text-main);
+    border-color: var(--modal-line);
+}
 
 .form-text {
     color: var(--text-muted);
@@ -174,16 +181,16 @@ textarea::placeholder,
     filter: invert(1) grayscale(100%) brightness(200%);
 }
 
-/* Trash */
-.trash-item {
+/* Deleted queries and earlier versions */
+.saved-item {
     padding: 12px;
     border: 1px solid var(--modal-line);
     border-radius: 0.5rem;
 }
-.trash-item + .trash-item {
+.saved-item + .saved-item {
     margin-top: 12px;
 }
-.trash-item pre {
+.saved-item pre {
     max-height: 7.5em;
     overflow-y: auto;
 }

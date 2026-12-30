@@ -7,12 +7,12 @@ const request = require('supertest');
 jest.spyOn(console, 'log').mockImplementation(() => {}); // hide the server's startup messages
 const { app, mongoose, server } = require('../server');
 const { clearRateLimits } = require('../rateLimits');
+const { addUser, catchMail, waitForMail } = require('../test-support/users');
 
 const User = mongoose.model('User');
 const PasswordReset = mongoose.model('PasswordReset');
 
 const ann = { username: 'ann', email: 'ann@example.com', password: 'first-password' };
-const signup = (body = ann) => request(app).post('/signup').send(body);
 const login = (identifier, password) => request(app).post('/login').send({ identifier, password });
 
 beforeEach(() => {
@@ -30,7 +30,7 @@ it('never connects to a real database', () => {
 describe('Public files', () => {
     const projectRoot = path.join(__dirname, '..');
 
-    it.each(['/', '/index.html', '/auth.html', '/share.html', '/app.js', '/auth.js', '/share.js', '/styles.css'])(
+    it.each(['/', '/index.html', '/auth.html', '/share.html', '/account.html', '/app.js', '/auth.js', '/share.js', '/account.js', '/format-sql.js', '/styles.css'])(
         'serves %s',
         async (url) => {
             expect((await request(app).get(url)).statusCode).toBe(200);
@@ -38,7 +38,7 @@ describe('Public files', () => {
     );
 
     // Files from other sites can be blocked on some networks, which breaks the whole design
-    it.each(['index.html', 'auth.html', 'share.html'])('%s loads its styles and scripts from this site', async (page) => {
+    it.each(['index.html', 'auth.html', 'share.html', 'account.html'])('%s loads its styles and scripts from this site', async (page) => {
         const html = fs.readFileSync(path.join(projectRoot, 'public', page), 'utf8');
         const files = [...html.matchAll(/<(?:script[^>]*\ssrc|link[^>]*rel="stylesheet"[^>]*\shref|link[^>]*\shref)="([^"]+)"[^>]*>/g)]
             .filter(([tag]) => !tag.includes('rel="icon"'))
@@ -68,39 +68,8 @@ describe('Public files', () => {
     });
 });
 
-describe('POST /signup', () => {
-    it('creates a user and stores only a hash of the password', async () => {
-        const res = await signup();
-
-        expect(res.statusCode).toBe(201);
-        expect(res.body.message).toBe('User created successfully.');
-        const user = await User.findOne({ username: 'ann' });
-        expect(user.email).toBe('ann@example.com');
-        expect(user.passwordHash).toMatch(/^\$2/);
-    });
-
-    it('rejects a username that is already taken', async () => {
-        await signup();
-        const res = await signup({ ...ann, username: 'ANN', email: 'other@example.com' });
-        expect(res.statusCode).toBe(409);
-        expect(res.body.message).toBe('Username already exists.');
-    });
-
-    it('rejects an email that is already used', async () => {
-        await signup();
-        const res = await signup({ ...ann, username: 'other', email: 'ANN@example.com' });
-        expect(res.statusCode).toBe(409);
-        expect(res.body.message).toBe('Email already exists.');
-    });
-
-    it.each(['username', 'email', 'password'])('requires %s', async (field) => {
-        const res = await signup({ ...ann, [field]: undefined });
-        expect(res.statusCode).toBe(400);
-    });
-});
-
 describe('POST /login', () => {
-    beforeEach(() => signup());
+    beforeEach(() => addUser(ann));
 
     it.each(['ann', 'ann@example.com', ' ANN '])('logs in with "%s"', async (identifier) => {
         const res = await login(identifier, ann.password);
@@ -118,13 +87,37 @@ describe('POST /login', () => {
         expect(unknownUser.statusCode).toBe(401);
         expect(unknownUser.body).toEqual(wrongPassword.body);
     });
+
+    // Accounts from before signup refused usernames with an @
+    describe('with an old username that looks like an email', () => {
+        const addOldAccount = (username, email) => addUser({ username, email, password: 'old-password' });
+
+        it('still logs in with that username', async () => {
+            await addOldAccount('old@example.com', 'other@example.com');
+            const res = await login('old@example.com', 'old-password');
+            expect(res.statusCode).toBe(200);
+            expect(res.body.user.username).toBe('old@example.com');
+        });
+
+        it("does not get in the way of the email's owner", async () => {
+            clearDatabase();
+            await addOldAccount(ann.email, 'other@example.com'); // first, so that it would be found first
+            await addUser(ann);
+
+            const owner = await login(ann.email, ann.password);
+            expect(owner.statusCode).toBe(200);
+            expect(owner.body.user.username).toBe('ann');
+            expect((await login(ann.email, 'old-password')).statusCode).toBe(401);
+            expect((await login('other@example.com', 'old-password')).statusCode).toBe(200);
+        });
+    });
 });
 
 describe('Staying logged in', () => {
     const HOUR = 60 * 60;
     const getQueries = (token) => request(app).get('/api/queries').set('Authorization', `Bearer ${token}`);
 
-    beforeEach(() => signup());
+    beforeEach(() => addUser(ann));
     afterEach(() => jest.restoreAllMocks());
 
     it.each([
@@ -172,7 +165,7 @@ describe('Limits on repeated attempts', () => {
     afterEach(() => { delete process.env.RENDER; });
 
     it('blocks one account after 10 wrong passwords, even for the right password', async () => {
-        await signup();
+        await addUser(ann);
         expect(await repeat(10, () => login('ann', 'wrong'))).toEqual(times(10, 401));
 
         const blocked = await login(' ANN ', ann.password);
@@ -182,18 +175,18 @@ describe('Limits on repeated attempts', () => {
     });
 
     it('cannot be passed by sending many guesses at once', async () => {
-        await signup();
+        await addUser(ann);
         const codes = (await Promise.all(times(25, () => login('ann', 'wrong')).map((send) => send()))).map((r) => r.statusCode);
         expect(codes.filter((code) => code === 401).length).toBeLessThanOrEqual(10);
     });
 
     it('does not count successful logins', async () => {
-        await signup();
+        await addUser(ann);
         expect(await repeat(12, () => login('ann', ann.password))).toEqual(times(12, 200));
     });
 
     it('leaves other accounts alone until one visitor has failed 30 times', async () => {
-        await signup();
+        await addUser(ann);
         await repeat(10, () => login('ann', 'wrong'));
         expect((await login('someone-else', 'wrong')).statusCode).toBe(401);
 
@@ -203,7 +196,7 @@ describe('Limits on repeated attempts', () => {
 
     it('counts visitors on Render separately', async () => {
         process.env.RENDER = 'true';
-        await signup();
+        await addUser(ann);
         await repeat(10, () => loginFrom('203.0.113.1', 'ann', 'wrong'));
         expect((await loginFrom('203.0.113.1', 'ann', ann.password)).statusCode).toBe(429);
         expect((await loginFrom('203.0.113.2', 'ann', ann.password)).statusCode).toBe(200);
@@ -219,13 +212,14 @@ describe('Limits on repeated attempts', () => {
     });
 
     it('ignores visitor addresses that anyone could fake', async () => {
-        await signup();
+        await addUser(ann);
         await repeat(10, (i) => loginFrom(`203.0.113.${i}`, 'ann', 'wrong').set('X-Forwarded-For', `203.0.113.${i}`));
         expect((await loginFrom('203.0.113.99', 'ann', ann.password)).statusCode).toBe(429);
     });
 
     it.each([
         ['signup', 20, 400, () => request(app).post('/signup').send({})],
+        ['confirming codes', 20, 400, () => request(app).post('/api/signup/confirm').send({})],
         ['reset codes', 10, 200, () => request(app).post('/api/forgot-password').send({ email: 'nobody@example.com' })],
         ['resetting a password', 20, 400, () => request(app).post('/api/reset-password').send({})],
     ])('limits %s to %i requests', async (_, limit, normal, send) => {
@@ -242,35 +236,64 @@ describe('Password reset', () => {
     const requestCode = (email = ann.email) => request(app).post('/api/forgot-password').send({ email });
     const reset = (code, newPassword = 'second-password') =>
         request(app).post('/api/reset-password').send({ email: ann.email, code, newPassword });
+    const check = (code, email = ann.email) => request(app).post('/api/reset-password/check').send({ email, code });
     const wrongCodeFor = (code) => (code === '000000' ? '000001' : '000000');
 
     // The server replies before it sends the email, so wait for the email to go out
-    const waitForMail = async (count = 1) => {
-        for (let i = 0; i < 200 && sentMail.length < count; i++) await new Promise((r) => setTimeout(r, 10));
-        expect(sentMail).toHaveLength(count);
-        return sentMail[count - 1].code;
-    };
+    const nextCode = async (count = 1) => (await waitForMail(sentMail, count)).code;
 
     beforeEach(async () => {
-        sentMail = [];
-        jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
-            sentMail.push(JSON.parse(options.body));
-            return new Response('{"ok":true}');
-        });
-        await signup();
+        sentMail = catchMail();
+        await addUser(ann);
     });
 
     afterEach(() => jest.restoreAllMocks());
 
     it('changes the password with the emailed code, once', async () => {
         expect((await requestCode()).statusCode).toBe(200);
-        const code = await waitForMail();
-        expect(sentMail[0]).toEqual({ secret: 'test-only-mail-secret', to: ann.email, code: expect.stringMatching(/^\d{6}$/) });
+        const code = await nextCode();
+        expect(sentMail[0]).toEqual({ secret: 'test-only-mail-secret', purpose: 'password-reset', to: ann.email, code: expect.stringMatching(/^\d{6}$/) });
 
         expect((await reset(code)).statusCode).toBe(200);
         expect((await login('ann', 'second-password')).statusCode).toBe(200);
         expect((await login('ann', ann.password)).statusCode).toBe(401);
         expect((await reset(code, 'third-password')).statusCode).toBe(400);
+    });
+
+    it('tells the username after the right code, which can then still be used', async () => {
+        const asked = await requestCode();
+        expect(JSON.stringify(asked.body)).not.toContain('"ann"');
+        const code = await nextCode();
+
+        const res = await check(` ${code} `, ' Ann@Example.com ');
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toEqual({ username: 'ann' });
+        expect((await login('ann', ann.password)).statusCode).toBe(200); // nothing has changed yet
+
+        expect((await reset(code)).statusCode).toBe(200);
+        expect((await check(code)).statusCode).toBe(400);
+    });
+
+    it('does not tell the username, or whether there is an account, after a wrong code', async () => {
+        await requestCode();
+        const code = await nextCode();
+        const wrong = await check(wrongCodeFor(code));
+        const unknown = await check(code, 'nobody@example.com');
+        expect(wrong.statusCode).toBe(400);
+        expect(Object.keys(wrong.body)).toEqual(['message']);
+        expect([unknown.statusCode, unknown.body]).toEqual([wrong.statusCode, wrong.body]);
+    });
+
+    it('allows 5 wrong guesses in total, and does not count the right one', async () => {
+        await requestCode();
+        const code = await nextCode();
+        for (let i = 0; i < 4; i++) await check(wrongCodeFor(code));
+        expect((await check(code)).statusCode).toBe(200);
+        expect((await check(code)).statusCode).toBe(200);
+
+        expect((await reset(wrongCodeFor(code))).statusCode).toBe(400);
+        expect((await check(code)).statusCode).toBe(400);
+        expect((await reset(code)).statusCode).toBe(400);
     });
 
     it('logs out every device', async () => {
@@ -279,7 +302,7 @@ describe('Password reset', () => {
         expect((await getQueries(before)).statusCode).toBe(200);
 
         await requestCode();
-        await reset(await waitForMail());
+        await reset(await nextCode());
 
         expect((await getQueries(before)).statusCode).toBe(401);
         const after = (await login('ann', 'second-password')).body.token;
@@ -291,7 +314,7 @@ describe('Password reset', () => {
         expect((await login('ann', ann.password)).statusCode).toBe(429);
 
         await requestCode();
-        await reset(await waitForMail());
+        await reset(await nextCode());
         expect((await login('ann', 'second-password')).statusCode).toBe(200);
     });
 
@@ -307,13 +330,13 @@ describe('Password reset', () => {
         expect(unknown.statusCode).toBe(200);
         expect(unknown.body).toEqual(known.body);
 
-        await waitForMail();
+        await nextCode();
         expect(sentMail[0].to).toBe(ann.email);
     });
 
     it('cancels the code after 5 wrong guesses, even when sent together', async () => {
         await requestCode();
-        const code = await waitForMail();
+        const code = await nextCode();
         const guesses = await Promise.all(Array.from({ length: 10 }, () => reset(wrongCodeFor(code))));
         expect(guesses.every((res) => res.statusCode === 400)).toBe(true);
         expect((await reset(code)).statusCode).toBe(400);
@@ -321,27 +344,27 @@ describe('Password reset', () => {
 
     it('refuses an expired code', async () => {
         await requestCode();
-        const code = await waitForMail();
+        const code = await nextCode();
         await PasswordReset.updateOne({}, { expiresAt: new Date(Date.now() - 1) });
         expect((await reset(code)).statusCode).toBe(400);
     });
 
     it('lets only one of two simultaneous resets through', async () => {
         await requestCode();
-        const code = await waitForMail();
+        const code = await nextCode();
         const results = await Promise.all([reset(code, 'a-password'), reset(code, 'b-password')]);
         expect(results.map((res) => res.statusCode).sort()).toEqual([200, 400]);
     });
 
     it('sends at most one email per minute and five per day', async () => {
         await Promise.all([requestCode(), requestCode(), requestCode()]);
-        await waitForMail();
+        await nextCode();
 
         const pretendAMinutePassed = () => PasswordReset.updateOne({}, { sentAt: new Date(Date.now() - 61 * 1000) });
         for (let count = 2; count <= 5; count++) {
             await pretendAMinutePassed();
             await requestCode();
-            await waitForMail(count);
+            await nextCode(count);
         }
 
         await pretendAMinutePassed();

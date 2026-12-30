@@ -38,5 +38,6 @@ module.exports = async function (req, res, next) {
     }
 
     req.user = decoded.user;
+    req.loginEndsAt = decoded.exp; // in seconds
     next();
 };

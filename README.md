@@ -12,13 +12,17 @@ Experience QueryStore live: [https://querystore.onrender.com](https://querystore
 ## ✨ Features
 
 *   **User Authentication:** Secure sign-up and login system using JWT (JSON Web Tokens).
-*   **Password Reset:** One-time 6-digit code sent by email.
+*   **Email Confirmation:** New accounts are created only after entering a 6-digit code sent by email.
+*   **Password Reset:** One-time 6-digit code sent by email, which also shows a forgotten username.
+*   **Account Page:** Change your email or password, or delete your account.
 *   **CRUD Operations:** Create, Read, Update, and Delete your personal queries.
 *   **Trash:** Deleted queries can be restored for 30 days.
+*   **Version History:** The last 20 versions of each query are kept and can be restored.
 *   **Tagging System:** Organize queries with multiple tags for easy categorization and filtering.
 *   **Full-Text Search:** Quickly find queries by searching their title or content.
 *   **Code Highlighting:** Syntax highlighting for stored queries (using Highlight.js) to improve readability.
-*   **Shareable Links:** Generate unique, public links for individual queries to share them securely.
+*   **SQL Formatting:** Tidy up a query with one click (using sql-formatter). Only spaces and line breaks change.
+*   **Shareable Links:** Generate unique, public links for individual queries to share them securely. Links can expire after 1, 7, or 30 days, and can be turned off at any time.
 *   **Responsive Design:** User-friendly interface built with Bootstrap 5.
 
 ---
@@ -51,7 +55,7 @@ QueryStore follows a classic client-server architecture:
 
 1.  **Frontend (Client-side):** A single-page application built with plain HTML, CSS, and JavaScript. It communicates with the backend API to perform all operations.
 2.  **Backend (Server-side):** A Node.js Express server that exposes a RESTful API. It handles:
-    *   User authentication (signup, login).
+    *   User authentication (signup, login) and account changes.
     *   CRUD operations for queries.
     *   Interaction with the MongoDB database.
     *   Token-based authorization for protected routes.
@@ -132,7 +136,9 @@ MAIL_SCRIPT_SECRET=your_apps_script_secret
 ```
 *   Replace `your_mongodb_atlas_connection_string` with the URI obtained from MongoDB Atlas. Remember to substitute `<password>` in the URI with your actual database user password.
 *   Replace `your_secret_jwt_key` with a long, random string. You can generate one using `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
-*   `MAIL_SCRIPT_URL` and `MAIL_SCRIPT_SECRET` are used to email password reset codes from a Gmail account. Paste `google-apps-script/Code.gs` into a new project at [script.google.com](https://script.google.com) and follow the setup steps at the top of that file. Without them the app still runs, but password reset is unavailable.
+*   `MAIL_SCRIPT_URL` and `MAIL_SCRIPT_SECRET` are used to email one-time codes (for signup, password reset, and changing an email) from a Gmail account. Paste `google-apps-script/Code.gs` into a new project at [script.google.com](https://script.google.com) and follow the setup steps at the top of that file. Without them the app still runs on your computer: codes for signup and changing an email are printed in the server window instead, and password reset is unavailable. On Render, or with `NODE_ENV=production`, signup is unavailable without them.
+*   **Updating from an older version:** publish the new `Code.gs` first (Deploy > Manage deployments > Edit > New version). The old one sends signup codes with the text of a password reset email.
+*   A free Gmail account can send about 100 emails a day, so the server sends at most 60 confirmation emails a day (see `rateLimits.js`).
 
 **Important:** Ensure `.env` is included in your `.gitignore` to prevent sensitive information from being committed to version control.
 
@@ -164,7 +170,7 @@ The project includes unit tests for the backend. To run them:
 npm test
 ```
 
-The tests keep their data in memory and never connect to MongoDB, so they are safe to run with your real `.env` in place. New test files must require `test-support/memory-database.js` before `server.js`.
+The tests keep their data in memory and never connect to MongoDB, so they are safe to run with your real `.env` in place. New test files must require `test-support/memory-database.js` before `server.js`. Use `test-support/users.js` to add users without going through signup, and to catch emails.
 
 ---
 

@@ -85,11 +85,21 @@
                             </div>
                             <button type="submit" class="btn btn-warning w-100" id="send-code-button">Send Code</button>
                         </form>
-                        <!-- Step 2: enter the code and a new password -->
-                        <form id="reset-form" class="d-none">
+                        <!-- Step 2: enter the code -->
+                        <form id="reset-code-form" class="d-none">
                             <div class="mb-3">
                                 <label for="reset-code" class="form-label">6-digit code</label>
                                 <input type="text" class="form-control" id="reset-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" title="Enter the 6-digit code from the email" required>
+                            </div>
+                            <button type="submit" class="btn btn-warning w-100" id="check-code-button">Continue</button>
+                            <button type="button" class="btn btn-link btn-sm w-100 mt-2" id="resend-code-button">Send a new code</button>
+                        </form>
+                        <!-- Step 3: see the username and choose a new password -->
+                        <form id="reset-form" class="d-none">
+                            <div class="mb-3">
+                                <label for="reset-username" class="form-label">Your username</label>
+                                <input type="text" class="form-control fw-bold" id="reset-username" autocomplete="username" readonly>
+                                <div class="form-text">Remember your password after all? Go back to login. It has not changed.</div>
                             </div>
                             <div class="mb-3">
                                 <label for="reset-password" class="form-label">New Password</label>
@@ -100,7 +110,6 @@
                                 <input type="password" class="form-control" id="reset-confirm-password" autocomplete="new-password" required>
                             </div>
                             <button type="submit" class="btn btn-warning w-100" id="reset-password-button">Reset Password</button>
-                            <button type="button" class="btn btn-link btn-sm w-100 mt-2" id="resend-code-button">Send a new code</button>
                         </form>
                         <div class="mt-2 text-center">
                             <small><a href="#" id="back-to-login-link">Back to Login</a></small>
@@ -126,9 +135,20 @@
                                 <label for="signup-confirm-password" class="form-label">Confirm Password</label>
                                 <input type="password" class="form-control" id="signup-confirm-password" required>
                             </div>
-                            <button type="submit" class="btn btn-success w-100">Sign Up</button>
-                            <div class="mt-3 text-center text-danger" id="signup-error"></div>
+                            <button type="submit" class="btn btn-success w-100" id="signup-button">Sign Up</button>
                         </form>
+                        <!-- Step 2: enter the emailed code -->
+                        <form id="confirm-form" class="d-none">
+                            <div class="mb-3">
+                                <label for="confirm-code" class="form-label">6-digit code</label>
+                                <input type="text" class="form-control" id="confirm-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" title="Enter the 6-digit code from the email" required>
+                            </div>
+                            <button type="submit" class="btn btn-success w-100" id="confirm-button">Finish Sign Up</button>
+                            <button type="button" class="btn btn-link btn-sm w-100 mt-2" id="resend-signup-code-button">Send a new code</button>
+                            <button type="button" class="btn btn-link btn-sm w-100" id="change-signup-details-button">Change my details</button>
+                        </form>
+                        <div class="mt-3 text-center text-danger" id="signup-error" role="alert"></div>
+                        <div class="mt-3 text-center text-success" id="signup-success" role="status"></div>
                     </div>
                 </div>
             </div>
